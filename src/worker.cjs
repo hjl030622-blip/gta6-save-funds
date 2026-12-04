@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { load, encode, sha } = require('./vendor-story/lib/storage.cjs');
-const { readSave, makeManualCopy, nativeFiles } = require('./story-io.cjs');
+const { readSave, saveReader, makeManualCopy, nativeFiles } = require('./story-io.cjs');
 
 const manualName = /^SARC00(?:0[0-9]|1[0-4])$/;
 const labels = { jason: '杰森随身现金', lucia: '露西亚随身现金', checking: '共享银行活期' };
@@ -250,6 +250,22 @@ function listBackups(root, slots) {
   return { rows: rows.sort((a, b) => (b.backedUpAt || 0) - (a.backedUpAt || 0) || a.slot.localeCompare(b.slot)) };
 }
 
+function previewBackup(root, image, slots, args) {
+  const { save } = openBackup(root, args.scope, args.name);
+  const target = originalTarget(root, slots, save.meta.slot);
+  if (target.error) throw Error(target.error);
+  const read = saveReader(image);
+  const result = { backup: read(save), current: null, currentTitle: target.previous?.title ?? '空槽',
+    targetKey: destinationKey(target) };
+  if (target.previous) {
+    const current = load(target.previous.slotDir);
+    if (current.meta.sha256 !== target.previous.hash) throw Error('当前槽位正在更新，请重新选择备份。');
+    try { result.current = read(current); }
+    catch (err) { result.currentError = formatError(err); }
+  }
+  return result;
+}
+
 function restore(root, image, slots, args) {
   const { save } = openBackup(root, args.scope, args.name);
   const slot = save.meta.slot;
@@ -317,6 +333,7 @@ function handle(command, args) {
   if (command === 'backups') return listBackups(root, slots);
   if (command === 'compatibility') return compatibility(root, image, slots, issues, args);
   if (!image || !fs.existsSync(image)) throw Error('找不到格式参考文件。请从工具目录选择 format-data\\ASAV-v2.bin。');
+  if (command === 'previewBackup') return previewBackup(root, image, slots, args);
   if (command === 'restore') return restore(root, image, slots, args);
   const source = selectSlot(args, root, slots);
   if (command === 'inspect') {

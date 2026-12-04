@@ -15,9 +15,9 @@ public sealed class CashForm : Form
     private readonly TextBox image = ReadOnlyBox();
     private readonly ComboBox slots = DropDown();
     private readonly AmountField[] fields = {
-        new AmountField("jason", "杰森随身现金"),
-        new AmountField("lucia", "露西亚随身现金"),
-        new AmountField("checking", "共享银行活期")
+        new AmountField("jason", "杰森随身现金", 2712),
+        new AmountField("lucia", "露西亚随身现金", 3456),
+        new AmountField("checking", "共享银行活期", 8765)
     };
     private readonly Label destination = Caption("");
     private readonly ToolTip hints = new ToolTip();
@@ -29,6 +29,10 @@ public sealed class CashForm : Form
     private readonly Button openBackup = ActionButton("打开覆盖前备份");
     private readonly Button backups = ActionButton("备份还原…");
     private readonly Button compatibility = ActionButton("检查存档兼容性");
+    private readonly Button updates = ActionButton("检查更新");
+    private readonly Button fixedAmounts = ActionButton("固定测试值");
+    private readonly Button zeroAmounts = ActionButton("全零");
+    private readonly Button maxAmounts = ActionButton("本档上限");
     private readonly Timer debounce = new Timer { Interval = 1000 };
     private FileSystemWatcher watcher;
     private readonly Dictionary<string, int> draft = new Dictionary<string, int>();
@@ -44,6 +48,7 @@ public sealed class CashForm : Form
     {
         public readonly string Key;
         public readonly string Name;
+        public readonly int TestAmount;
         public readonly Label Current = Caption("—");
         public readonly Label Range = Caption("—");
         public readonly NumericUpDown Input = new NumericUpDown {
@@ -53,10 +58,11 @@ public sealed class CashForm : Form
         public int Original;
         public int Limit;
         public bool Editable;
-        public AmountField(string key, string name)
+        public AmountField(string key, string name, int testAmount)
         {
             Key = key;
             Name = name;
+            TestAmount = testAmount;
             Input.AccessibleName = name + "目标金额";
         }
     }
@@ -73,13 +79,13 @@ public sealed class CashForm : Form
 
     public CashForm()
     {
-        Text = "GTA VI 存档资金工具";
+        Text = "GTA VI 存档资金工具 v" + ReleaseUpdater.Current.ToString(3);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
         Font = new Font("Microsoft YaHei UI", 10F);
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(700, 565);
-        ClientSize = new Size(810, 590);
+        MinimumSize = new Size(700, 600);
+        ClientSize = new Size(810, 630);
 
         var page = new TableLayoutPanel {
             Dock = DockStyle.Fill, Padding = new Padding(20, 14, 20, 12),
@@ -93,14 +99,16 @@ public sealed class CashForm : Form
         Controls.Add(page);
         var heading = Caption("剧情存档资金");
         heading.Font = new Font(Font.FontFamily, 15F, FontStyle.Bold);
-        Span(page, heading, 0, 0, 3);
+        Span(page, heading, 0, 0, 2);
+        updates.Anchor = AnchorStyles.Right;
+        page.Controls.Add(updates, 2, 0);
         Row(page, 1, "存档根目录", root, browseRoot);
         Row(page, 2, "存档格式参考", image, browseImage);
         var tools = Buttons(locate, refresh, compatibility);
         Span(page, tools, 1, 3, 2);
         Row(page, 4, "来源存档", slots, null);
         var funds = new TableLayoutPanel {
-            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = fields.Length + 1,
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = fields.Length + 2,
             Margin = new Padding(0, 12, 0, 8)
         };
         foreach (int weight in new[] { 26, 19, 28, 27 })
@@ -114,6 +122,7 @@ public sealed class CashForm : Form
             funds.Controls.Add(field.Input, 2, i + 1);
             funds.Controls.Add(field.Range, 3, i + 1);
         }
+        Span(funds, Buttons(Caption("金额预设"), fixedAmounts, zeroAmounts, maxAmounts), 0, fields.Length + 1, 4);
         Span(page, funds, 0, 5, 3);
         Span(page, destination, 0, 6, 3);
         openBackup.Visible = false;
@@ -164,6 +173,11 @@ public sealed class CashForm : Form
         create.Click += async delegate { await CreateSlot(); };
         backups.Click += async delegate { await RestoreBackup(); };
         compatibility.Click += async delegate { await CheckCompatibility(); };
+        updates.Click += async delegate { await CheckForUpdate(); };
+        fixedAmounts.Click += delegate { FillAmounts(f => f.TestAmount); };
+        zeroAmounts.Click += delegate { FillAmounts(f => 0); };
+        maxAmounts.Click += delegate { FillAmounts(f => f.Limit); };
+        hints.SetToolTip(fixedAmounts, "杰森 $2,712、露西亚 $3,456、共享活期 $8,765");
         openBackup.Click += delegate {
             try {
                 using (Process.Start(new ProcessStartInfo(backupPath) { UseShellExecute = true })) { }
@@ -182,7 +196,12 @@ public sealed class CashForm : Form
                 status.Text = "正在处理存档，完成后即可关闭窗口。";
             }
         };
-        Shown += async delegate { await LoadSlots(false); };
+        Shown += async delegate {
+            string updateError = Environment.GetEnvironmentVariable("GTA6_FUNDS_UPDATE_ERROR");
+            Environment.SetEnvironmentVariable("GTA6_FUNDS_UPDATE_ERROR", null);
+            await LoadSlots(false);
+            if (!String.IsNullOrEmpty(updateError)) status.Text = "更新未完成。" + updateError;
+        };
         SetBusy(false);
     }
 
@@ -233,6 +252,8 @@ public sealed class CashForm : Form
         slots.Enabled = !busy && slots.Items.Count > 0;
         foreach (var field in fields) field.Input.Enabled = !busy && field.Editable;
         create.Enabled = !busy && nextKey != null && Array.Exists(fields, f => f.Editable);
+        fixedAmounts.Enabled = zeroAmounts.Enabled = maxAmounts.Enabled = !busy && Array.Exists(fields, f => f.Editable);
+        updates.Enabled = !busy;
         openBackup.Enabled = !busy;
         backups.Enabled = compatibility.Enabled = !busy && Directory.Exists(root.Text);
         copy.Enabled = !busy && output.TextLength > 0;
@@ -300,6 +321,17 @@ public sealed class CashForm : Form
             int amount = Decimal.ToInt32(f.Input.Value);
             if (amount == f.Original) draft.Remove(f.Key); else draft[f.Key] = amount;
         }
+    }
+
+    private void FillAmounts(Func<AmountField, int> preset)
+    {
+        foreach (var f in fields) if (f.Editable && preset(f) > f.Limit) {
+            status.Text = f.Name + "的本档上限是 $" + f.Limit.ToString("N0") + "，此组测试金额超出范围。";
+            return;
+        }
+        foreach (var f in fields) if (f.Editable) f.Input.Value = preset(f);
+        RememberInput();
+        status.Text = "已填入可修改项目的目标金额。核对后可点「保存资金修改」。";
     }
 
     private async Task LoadSlots(bool preserve)
@@ -471,8 +503,10 @@ public sealed class CashForm : Form
         SetBusy(true);
         try {
             var result = await Task.Run(() => Runner.Call("backups", args));
-            using (var dialog = new BackupDialog((IEnumerable)result["rows"], root.Text)) {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            using (var dialog = new BackupDialog((IEnumerable)result["rows"], args)) {
+                var answer = dialog.ShowDialog(this);
+                await dialog.PendingPreview;
+                if (answer != DialogResult.OK) return;
                 var row = dialog.Selection;
                 args["scope"] = row["scope"];
                 args["name"] = row["name"];
@@ -513,6 +547,35 @@ public sealed class CashForm : Form
         }
         catch (Exception ex) { status.Text = ex.Message; }
         finally { SetBusy(false); }
+    }
+
+    private async Task CheckForUpdate()
+    {
+        if (busy) return;
+        RememberInput();
+        SetBusy(true);
+        bool restart = false;
+        try {
+            status.Text = "正在查询 GitHub 正式版…";
+            Version latest = await Task.Run(() => ReleaseUpdater.Latest());
+            if (latest <= ReleaseUpdater.Current) {
+                status.Text = latest == ReleaseUpdater.Current ? "当前已是最新正式版 v" + latest.ToString(3) + "。" :
+                    "当前版本 v" + ReleaseUpdater.Current.ToString(3) + "，GitHub 正式版 v" + latest.ToString(3) + "。";
+                return;
+            }
+            string question = "发现 v" + latest.ToString(3) + "。下载、校验后将重启并替换当前程序。";
+            if (draft.Count > 0) question += "\r\n当前有尚未保存的目标金额。";
+            if (MessageBox.Show(this, question + "\r\n现在安装吗？", "更新资金工具", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
+                status.Text = "已取消安装。"; return;
+            }
+            status.Text = "正在下载并校验 v" + latest.ToString(3) + "…";
+            string target = Application.ExecutablePath;
+            await Task.Run(() => ReleaseUpdater.Install(target, latest));
+            restart = true;
+        } catch (Exception ex) { status.Text = "更新未完成。" + ex.Message; }
+        finally { SetBusy(false); }
+        if (restart) Close();
     }
 
     protected override void Dispose(bool disposing)

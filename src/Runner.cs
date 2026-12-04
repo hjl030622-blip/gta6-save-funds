@@ -10,9 +10,6 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-
 internal static class Runner
 {
     private static readonly string Project =
@@ -137,10 +134,12 @@ internal static class Runner
     {
         try {
             if (args.Length != 0) {
+                if (args[0] == "--apply-update") return ReleaseUpdater.Apply(args);
                 if (args.Length != 3 || args[0] != "--request") return 2;
                 return RequestFile(args[1], args[2]);
             }
             SetProcessDPIAware();
+            ReleaseUpdater.CleanFinished(Application.ExecutablePath);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new CashForm());

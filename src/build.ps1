@@ -8,6 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
 $project = [IO.Path]::GetDirectoryName($src)
+$releaseVersion = (Get-Content -LiteralPath (Join-Path $project 'VERSION') -Raw).Trim()
+if ($releaseVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'VERSION 需要使用三段正式版本号。' }
 $nodeFile = Get-Item -LiteralPath $NodePath
 $version = $nodeFile.VersionInfo.ProductVersion
 if ($nodeFile.VersionInfo.ProductName -ne 'Node.js' -or $version -notmatch '^\d+\.\d+\.\d+$') {
@@ -45,11 +47,13 @@ try {
     } finally { $stream.Dispose() }
 
     $candidate = Join-Path $stage 'GTA6现金测试工具.exe'
+    $info = Join-Path $stage 'VersionInfo.cs'
+    [IO.File]::WriteAllText($info, "[assembly: System.Reflection.AssemblyVersion(""$releaseVersion.0"")]")
     $compilerArgs = @('/nologo','/target:winexe','/platform:x64','/optimize+','/langversion:5','/codepage:65001',
         '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll',
         '/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',
         '/reference:System.IO.Compression.dll',"/resource:$bundle,CashPayload","/out:$candidate",
-        (Join-Path $src 'CashForm.cs'),(Join-Path $src 'BackupDialog.cs'),(Join-Path $src 'Runner.cs'))
+        $info,(Join-Path $src 'CashForm.cs'),(Join-Path $src 'BackupDialog.cs'),(Join-Path $src 'ReleaseUpdater.cs'),(Join-Path $src 'Runner.cs'))
     & $compiler @compilerArgs
     if ($LASTEXITCODE -ne 0) { throw "C# 编译失败，退出码 $LASTEXITCODE。" }
     [IO.File]::Move($candidate, $target, $true)

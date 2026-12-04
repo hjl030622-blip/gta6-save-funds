@@ -25,8 +25,7 @@ function jenkins(bytes, seed = 0) {
   return (hash + (hash << 15)) >>> 0;
 }
 
-function loadVerified(slotDir, codec) {
-  const container = storage.load(slotDir);
+function openVerified(container, codec) {
   assert.equal(container.source, 'victory', '请选择 Darner 存档槽位目录。');
   const data = container.data;
   assert.equal(data.readUInt32LE(SLOT_NUMBER), Number(container.meta.slot.slice(4)),
@@ -43,8 +42,13 @@ function describe(opened) {
   return { slot, title, savedUnixSeconds, completionPercent, wallets };
 }
 
+function saveReader(imagePath) {
+  const codec = story.codec(imagePath);
+  return container => describe(openVerified(container, codec).opened);
+}
+
 function readSave(imagePath, slotDir) {
-  return describe(loadVerified(slotDir, story.codec(imagePath)).opened);
+  return saveReader(imagePath)(storage.load(slotDir));
 }
 
 function nativeFiles(container) {
@@ -60,8 +64,8 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
     title.isWellFormed() && !/[\u0000-\u001f]/u.test(title), '存档标题无效。');
 
   const codec = story.codec(imagePath);
-  const source = loadVerified(sourceSlotDir, codec);
-  const template = manualTemplateDir === sourceSlotDir ? source : loadVerified(manualTemplateDir, codec);
+  const source = openVerified(storage.load(sourceSlotDir), codec);
+  const template = manualTemplateDir === sourceSlotDir ? source : openVerified(storage.load(manualTemplateDir), codec);
   assert(template.opened.meta.slot !== 'SARC0015', '请选择一个手动槽位作为格式模板。');
 
   const before = describe(source.opened);
@@ -117,7 +121,7 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
   assert.equal(after.title, title);
 
   function verify(savedVersionDir) {
-    const saved = loadVerified(savedVersionDir, codec);
+    const saved = openVerified(storage.load(savedVersionDir), codec);
     assert.deepEqual(saved.container.names, result.names, '回读清单发生变化。');
     assert.deepEqual(saved.container.blobs, result.blobs, '回读文件发生变化。');
     assert(saved.opened.plain.equals(expected), '回读解码全文不一致。');
@@ -129,4 +133,4 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
   return { files: nativeFiles(result), verify, changes, sourceHash: source.container.meta.sha256 };
 }
 
-module.exports = { readSave, makeManualCopy, nativeFiles };
+module.exports = { readSave, saveReader, makeManualCopy, nativeFiles };
