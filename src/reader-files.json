@@ -1,0 +1,30 @@
+{
+  "commit": "c3d0f2c3d4f6780156377154fa7cb78673d19f27",
+  "files": {
+    "lib/image.cjs": "eb8fb5bbe53f3c9424ac46bb0ef37e083500a327ead14c52ba2e2bb217258f88",
+    "lib/storage.cjs": "7079f3035e1b94cbcaf2f6449317ca4e42d11df637c1b622014f0009b3a8220c",
+    "lib/story.cjs": "7e222d40f1c48cbdc489a2cc64135ea7649982ce134ec67532baaad97b6d1909",
+    "vendor/checker/inventory-model.cjs": "794e57357ef4806339641ec2ab2919d50515043681f04195f5b53b438d654669",
+    "vendor/decoded-editor/stash-profile.cjs": "ab71fac04157fff7e0262fa300c8774276716c19e5f941078900016f7c47c9f1",
+    "vendor/encoded-trailer-ops.cjs": "6dba936fa4f123e3965762fb414d07a70d786056ec342fd8613f07964592aead",
+    "vendor/encoded-word-encoder.cjs": "4c0870bc6fa85c3cb03d13c85cb3afde26308c77823f3f88845394aa374226b4",
+    "vendor/iced/iced_x86.js": "d60239c35c1d4d4407133c315e2b7301c0a7e3826edfa8650414f8fd6684d3b0",
+    "vendor/iced/iced_x86_bg.wasm": "e6b572689d3296b15d58d7944f37745435a6aa914df610e0fd42ce0f964033a1",
+    "vendor/iced/LICENSE.txt": "93a47598376fd3f276b631e75149340087153c6ff1635a53c5790249e9124e2d",
+    "vendor/jsav-document.cjs": "f1def3dc791cb7cf8f10597612c096b49e668f8f9462fa41686f0b06e92a7c6e",
+    "vendor/LICENSE-Twiggy4K.txt": "dd92e2eb76bfa03cc20f0f9af13b18e7abaf573880c987b76d10fbe7b036224d",
+    "vendor/lz4-block.cjs": "5977996af44bda8c32b9ec50376dc4f3d192f9cc79eb6debf0931caa628a5615",
+    "vendor/lz4-encode.cjs": "cd13a8d32d7c44194504367ba86f1f0a46478dcbdbc926568b4fc7dfc47b8676",
+    "vendor/lzma/LICENSE": "2a85a87a012b6f2099902bc20e94f4292c222a80f66072ecf5151d1377377385",
+    "vendor/lzma/lzma_worker.js": "b2704cc4536d113ba9d4badfb4b262ec878b16824e300596895c0a1080fbdc50",
+    "vendor/outer-arithmetic-model.cjs": "9c136d5cd90b1da82e24f9d374247cf18e59fb8d61412e71f8f1c6272479ae74",
+    "vendor/protection-model.cjs": "b42802ebe2eb2e3dca1879136e779d4143940d6506098349a4c0befb3f9e3a88",
+    "vendor/sha256-continuation.cjs": "420e0df244a6283b5483c0c6ebab2dc8d80a5a73eeaa43233619ed554989e2c6",
+    "vendor/story-body-codec.cjs": "36d8dfe9563a3951b82f787c9f296e2efc102eae8479f092d98c27f16fa71b91",
+    "vendor/trailer-generator.cjs": "e0beef4bbb1e55553df0ae6b2a15c2fd572532e365d9bb133566fb427931678e",
+    "vendor/trailer-state.cjs": "ce2c77c262630f364891b5340ac5d11047771595bea2179f09e897ff22f8a0fe",
+    "vendor/trailer-table-loader.cjs": "0d7a80a0e13f100a77581aa2db22b565ce3d5285b128f279118118a32d584003",
+    "vendor/workshop/hash.cjs": "9e71edd56f52108458bcaffad578ca6361a70fe1e9a709bc95c1c2933878ae47",
+    "vendor/workshop/inventory-profile.cjs": "4fb907bf2e6bd73b370eefe16b78d2247fb036e7bcffdc24dd184449ff43ede7"
+  }
+}

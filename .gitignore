@@ -1,0 +1,8 @@
+/.cash-*/
+/.funds-regression-*/
+/.upgrade-check-*/
+/覆盖前备份/
+/兼容测试/*.zip
+/format-data/
+/format-reader.json.gz
+/src/vendor-story/

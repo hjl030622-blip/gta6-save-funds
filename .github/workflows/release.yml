@@ -1,0 +1,28 @@
+name: Publish Windows release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < VERSION)
+          [[ "$version" =` ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          cp 'GTA6存档资金工具.exe' "$RUNNER_TEMP/GTA6.Save.Funds.exe"
+          cd "$RUNNER_TEMP"
+          sha256sum GTA6.Save.Funds.exe > SHA256SUMS.txt
+          gh release create "v$version" GTA6.Save.Funds.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "GTA VI 存档资金工具 v$version" \
+            --notes '下载 GTA6.Save.Funds.exe。运行所需的本地格式参考及操作说明见仓库 README。'
