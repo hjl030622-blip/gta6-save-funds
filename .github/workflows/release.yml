@@ -2,7 +2,7 @@ name: Publish Windows release
 on:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, .github/workflows/release.yml]
   workflow_dispatch:
 permissions:
   contents: write
@@ -18,10 +18,15 @@ jobs:
         run: |
           set -euo pipefail
           version=$(tr -d '\r\n' < VERSION)
-          [[ "$version" =` ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           cp 'GTA6存档资金工具.exe' "$RUNNER_TEMP/GTA6.Save.Funds.exe"
           cd "$RUNNER_TEMP"
           sha256sum GTA6.Save.Funds.exe > SHA256SUMS.txt
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir prior
+            cmp SHA256SUMS.txt prior/SHA256SUMS.txt
+            exit 0
+          fi
           gh release create "v$version" GTA6.Save.Funds.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "GTA VI 存档资金工具 v$version" \
