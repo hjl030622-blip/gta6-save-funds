@@ -24,7 +24,7 @@ internal sealed class BackupDialog : Form
         return row.TryGetValue(key, out value) ? Convert.ToString(value) : "";
     }
 
-    private static string Date(Dictionary<string, object> row, string key)
+    internal static string Date(Dictionary<string, object> row, string key)
     {
         long seconds;
         return Int64.TryParse(Value(row, key), out seconds) && seconds > 0 && seconds < 253402214400L
@@ -32,7 +32,7 @@ internal sealed class BackupDialog : Form
             : "—";
     }
 
-    public BackupDialog(IEnumerable rows, Dictionary<string, object> args)
+    public BackupDialog(IEnumerable rows, Dictionary<string, object> args, bool showThisBackup = false)
     {
         source = args;
         PendingPreview = Task.FromResult(0);
@@ -85,6 +85,11 @@ internal sealed class BackupDialog : Form
             if (PendingPreview.IsCompleted) PendingPreview = ReadSelection();
         };
         CancelButton = close;
+        if (showThisBackup && list.Items.Count == 1) Shown += delegate {
+            list.Items[0].Selected = true;
+            list.Items[0].Focused = true;
+            list.Select();
+        };
     }
 
     private static Label Cell(string text)

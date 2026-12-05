@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -26,6 +27,8 @@ public sealed class CashForm : Form
     private readonly Button locate = ActionButton("自动定位");
     private readonly Button refresh = ActionButton("刷新列表");
     private readonly Button create = ActionButton("保存资金修改");
+    private readonly Button pinSlot = ActionButton("固定刚保存的槽");
+    private readonly Button viewBackup = ActionButton("查看本次备份");
     private readonly Button openBackup = ActionButton("打开覆盖前备份");
     private readonly Button backups = ActionButton("备份还原…");
     private readonly Button compatibility = ActionButton("检查存档兼容性");
@@ -33,15 +36,23 @@ public sealed class CashForm : Form
     private readonly Button fixedAmounts = ActionButton("固定测试值");
     private readonly Button zeroAmounts = ActionButton("全零");
     private readonly Button maxAmounts = ActionButton("本档上限");
+    private readonly Button resetAmounts = ActionButton("用当前值");
     private readonly Timer debounce = new Timer { Interval = 1000 };
     private FileSystemWatcher watcher;
-    private readonly Dictionary<string, int> draft = new Dictionary<string, int>();
+    private readonly Dictionary<string, Dictionary<string, int>> drafts =
+        new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int> draft = new Dictionary<string, int>();
     private string editingSlot;
     private readonly TextBox status = ReadOnlyBox();
     private readonly TextBox output = ReadOnlyBox();
     private readonly Button copy = ActionButton("复制路径");
     private bool busy;
     private string nextKey;
+    private Dictionary<string, object> nextTarget;
+    private string pin = "";
+    private string resultRoot;
+    private string writtenHash;
+    private string backupName;
     private string backupPath;
 
     private sealed class AmountField
@@ -106,7 +117,7 @@ public sealed class CashForm : Form
         Row(page, 2, "存档格式参考", image, browseImage);
         var tools = Buttons(locate, refresh, compatibility);
         Span(page, tools, 1, 3, 2);
-        Row(page, 4, "来源存档", slots, null);
+        Row(page, 4, "来源存档", slots, pinSlot);
         var funds = new TableLayoutPanel {
             Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = fields.Length + 2,
             Margin = new Padding(0, 12, 0, 8)
@@ -122,11 +133,12 @@ public sealed class CashForm : Form
             funds.Controls.Add(field.Input, 2, i + 1);
             funds.Controls.Add(field.Range, 3, i + 1);
         }
-        Span(funds, Buttons(Caption("金额预设"), fixedAmounts, zeroAmounts, maxAmounts), 0, fields.Length + 1, 4);
+        Span(funds, Buttons(Caption("金额预设"), fixedAmounts, zeroAmounts, maxAmounts, resetAmounts), 0, fields.Length + 1, 4);
         Span(page, funds, 0, 5, 3);
         Span(page, destination, 0, 6, 3);
-        openBackup.Visible = false;
-        Span(page, Buttons(create, backups, openBackup), 0, 7, 3);
+        destination.MaximumSize = new Size(ClientSize.Width - 60, 0);
+        ClientSizeChanged += delegate { destination.MaximumSize = new Size(Math.Max(320, ClientSize.Width - 60), 0); };
+        Span(page, Buttons(create, backups, viewBackup, openBackup), 0, 7, 3);
         status.Multiline = true;
         status.Dock = DockStyle.Fill;
         status.ScrollBars = ScrollBars.Vertical;
@@ -171,12 +183,20 @@ public sealed class CashForm : Form
         };
         slots.SelectedIndexChanged += async delegate { if (!busy) await InspectSlot(); };
         create.Click += async delegate { await CreateSlot(); };
+        pinSlot.Click += async delegate { await SetTestSlot(); };
         backups.Click += async delegate { await RestoreBackup(); };
+        viewBackup.Click += async delegate { await RestoreBackup(backupName); };
         compatibility.Click += async delegate { await CheckCompatibility(); };
         updates.Click += async delegate { await CheckForUpdate(); };
         fixedAmounts.Click += delegate { FillAmounts(f => f.TestAmount); };
         zeroAmounts.Click += delegate { FillAmounts(f => 0); };
         maxAmounts.Click += delegate { FillAmounts(f => f.Limit); };
+        resetAmounts.Click += delegate {
+            draft.Clear();
+            foreach (var f in fields) f.Input.Value = Math.Max(0, Math.Min(f.Limit, f.Original));
+            status.Text = "已用当前金额替换本槽草稿。";
+        };
+        hints.SetToolTip(pinSlot, "先保存一次，将刚生成的手动档固定为后续的写入位置。");
         hints.SetToolTip(fixedAmounts, "杰森 $2,712、露西亚 $3,456、共享活期 $8,765");
         openBackup.Click += delegate {
             try {
@@ -252,9 +272,15 @@ public sealed class CashForm : Form
         slots.Enabled = !busy && slots.Items.Count > 0;
         foreach (var field in fields) field.Input.Enabled = !busy && field.Editable;
         create.Enabled = !busy && nextKey != null && Array.Exists(fields, f => f.Editable);
+        bool sameRoot = String.Equals(root.Text, resultRoot, StringComparison.OrdinalIgnoreCase);
+        pinSlot.Enabled = !busy && nextTarget != null && (pin.Length > 0 || (sameRoot && !String.IsNullOrEmpty(writtenHash)));
+        pinSlot.Text = pin.Length > 0 ? "解除固定" : "固定刚保存的槽";
+        resetAmounts.Enabled = !busy && slots.SelectedItem != null;
         fixedAmounts.Enabled = zeroAmounts.Enabled = maxAmounts.Enabled = !busy && Array.Exists(fields, f => f.Editable);
         updates.Enabled = !busy;
-        openBackup.Enabled = !busy;
+        viewBackup.Visible = sameRoot && !String.IsNullOrEmpty(backupName);
+        openBackup.Visible = sameRoot && !String.IsNullOrEmpty(backupPath);
+        viewBackup.Enabled = openBackup.Enabled = !busy;
         backups.Enabled = compatibility.Enabled = !busy && Directory.Exists(root.Text);
         copy.Enabled = !busy && output.TextLength > 0;
         UseWaitCursor = busy;
@@ -323,6 +349,13 @@ public sealed class CashForm : Form
         }
     }
 
+    private void BindDraft(Slot slot)
+    {
+        editingSlot = slot.Id;
+        string key = Path.Combine(root.Text, slot.Id);
+        if (!drafts.TryGetValue(key, out draft)) drafts[key] = draft = new Dictionary<string, int>();
+    }
+
     private void FillAmounts(Func<AmountField, int> preset)
     {
         foreach (var f in fields) if (f.Editable && preset(f) > f.Limit) {
@@ -337,8 +370,8 @@ public sealed class CashForm : Form
     private async Task LoadSlots(bool preserve)
     {
         if (busy) return;
-        if (preserve) RememberInput();
-        else { draft.Clear(); editingSlot = null; ClearWallet(); nextKey = null; Watch(root.Text); }
+        RememberInput();
+        if (!preserve) { ClearWallet(); Watch(root.Text); }
         SetBusy(true);
         try { await RefreshSlots(null, preserve); }
         catch (Exception ex) { nextKey = null; status.Text = ex.Message; }
@@ -349,24 +382,23 @@ public sealed class CashForm : Form
     {
         var previous = slots.SelectedItem as Slot;
         string previousKey = nextKey, previousPreview = destination.Text;
-        if (!preserve) { draft.Clear(); editingSlot = null; status.Text = "正在查找剧情存档…"; }
+        if (!preserve) {
+            draft = new Dictionary<string, int>(); editingSlot = null;
+            nextTarget = null; nextKey = null; pin = "";
+            status.Text = "正在查找剧情存档…";
+        }
         var args = Arguments();
         var result = await Task.Run(() => Runner.Call("list", args));
         root.Text = GetText(result, "root");
         Watch(root.Text);
         image.Text = GetText(result, "image");
-        var next = (Dictionary<string, object>)result["next"];
-        string issue = GetText(next, "error");
-        string slotName = GetText(next, "slot");
-        if (issue.Length > 0) {
-            nextKey = null;
-            destination.Text = issue;
-        } else {
-            nextKey = GetText(next, "key");
-            destination.Text = next.ContainsKey("previousTitle")
-                ? String.Format("手动槽已满，保存时将备份并覆盖最旧的 {0}「{1}」。", slotName, GetText(next, "previousTitle"))
-                : "保存到空闲手动槽 " + slotName;
+        if (resultRoot != null && !String.Equals(resultRoot, root.Text, StringComparison.OrdinalIgnoreCase)) {
+            resultRoot = writtenHash = backupName = backupPath = null;
+            output.Clear();
         }
+        pin = GetText(result, "pin");
+        nextTarget = (Dictionary<string, object>)result["next"];
+        nextKey = GetText(nextTarget, "error").Length == 0 ? GetText(nextTarget, "key") : null;
         var found = new List<Slot>();
         foreach (Dictionary<string, object> raw in (IEnumerable)result["slots"]) {
             long unix;
@@ -387,6 +419,7 @@ public sealed class CashForm : Form
             slots.SelectedIndex = found.Count == 0 ? -1 : ix;
         } finally { slots.EndUpdate(); }
         var selected = slots.SelectedItem as Slot;
+        ShowDestination(selected);
         if (selected == null) {
             ClearWallet();
             foreach (var field in fields) if (draft.ContainsKey(field.Key)) {
@@ -400,7 +433,7 @@ public sealed class CashForm : Form
                 ? "这个目录中没有找到剧情存档。" : editingSlot + " 暂时不可读，已保留待改金额。";
             return;
         }
-        editingSlot = selected.Id;
+        BindDraft(selected);
         bool sourceChanged = previous == null || previous.Hash != selected.Hash || previous.Path != selected.Path;
         if (preserve && !sourceChanged && Array.Exists(fields, f => f.Editable)) {
             if (previousKey != nextKey) status.Text = "保存位置已更新。此前：" + previousPreview + " 当前：" + destination.Text;
@@ -414,14 +447,57 @@ public sealed class CashForm : Form
     private async Task InspectSlot()
     {
         if (busy) return;
-        draft.Clear();
+        RememberInput();
         var selected = slots.SelectedItem as Slot;
-        editingSlot = selected == null ? null : selected.Id;
+        if (selected != null) BindDraft(selected);
+        ShowDestination(selected);
         SetBusy(true);
         ClearWallet();
         try { await ReadSelectedWallets(); }
         catch (Exception ex) { status.Text = ex.Message; }
         finally { SetBusy(false); }
+    }
+
+    private void ShowDestination(Slot source)
+    {
+        if (nextTarget == null) { destination.Text = ""; return; }
+        if (nextKey == null) { destination.Text = GetText(nextTarget, "error"); return; }
+        string target = GetText(nextTarget, "slot");
+        string kind = pin.Length > 0 ? "固定测试槽" : nextTarget.ContainsKey("previousTitle") ? "最旧手动槽" : "空手动槽";
+        destination.Text = "来源 " + (source == null ? "—" : source.Id) + " → " + kind + " " + target;
+        if (nextTarget.ContainsKey("previousTitle"))
+            destination.Text += "\r\n覆盖前将备份「" + GetText(nextTarget, "previousTitle") + "」  " +
+                BackupDialog.Date(nextTarget, "previousSavedUnixSeconds");
+        if (Convert.ToBoolean(nextTarget["needsReview"]))
+            destination.Text += nextTarget.ContainsKey("previousTitle") ? "  ·  固定槽已变化，请核对后保存。" : "  ·  原档已移走，保存时可确认重建。";
+    }
+
+    private async Task SetTestSlot()
+    {
+        if (busy) return;
+        RememberInput();
+        bool clear = pin.Length > 0;
+        var args = Arguments();
+        args["expectedPin"] = pin;
+        args["clear"] = clear;
+        if (!clear) { args["slotDir"] = output.Text; args["expectedSourceHash"] = writtenHash; }
+        SetBusy(true);
+        try {
+            await Task.Run(() => Runner.Call("setTestSlot", args));
+            await RefreshSlots(null, true);
+            status.Text = clear ? "已恢复普通保存。" : "后续测试将写入这个固定手动槽。";
+        } catch (Exception ex) { status.Text = ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private void ShowResult(Dictionary<string, object> result)
+    {
+        resultRoot = root.Text;
+        output.Text = GetText(result, "path");
+        output.SelectionStart = output.TextLength;
+        writtenHash = GetText(result, "hash");
+        backupPath = GetText(result, "backupPath");
+        backupName = GetText(result, "backupName");
     }
 
     private async Task ReadSelectedWallets()
@@ -473,37 +549,52 @@ public sealed class CashForm : Form
             }
         }
         if (amounts.Count == 0) { status.Text = "请先在目标金额栏修改至少一项。"; return; }
+        RememberInput();
         var args = Arguments();
         args["slotDir"] = selected.Path;
         args["amounts"] = amounts;
         args["expectedSourceHash"] = selected.Hash;
         args["expectedDestination"] = nextKey;
+        args["expectedPin"] = pin;
+        string problem = null;
         SetBusy(true);
-        status.Text = "正在生成并校验手动存档…";
         try {
+            if (Convert.ToBoolean(nextTarget["needsReview"])) {
+                if (MessageBox.Show(this, destination.Text + "\r\n将本次资金修改写到这个位置吗？",
+                    "核对固定测试槽", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) { status.Text = "已保留草稿。"; return; }
+                args["reviewedDestination"] = nextKey;
+            }
+            status.Text = "正在生成并校验手动存档…";
             var result = await Task.Run(() => Runner.Call("create", args));
-            output.Text = GetText(result, "path");
-            output.SelectionStart = output.TextLength;
-            backupPath = GetText(result, "backupPath");
-            openBackup.Visible = backupPath.Length > 0;
+            draft.Clear();
+            ShowResult(result);
             string message = "已保存到 " + GetText(result, "slot") + "。" + String.Join("，", changes) + "。";
-            if (openBackup.Visible) message += "\r\n已备份覆盖前的「" + GetText(result, "previousTitle") + "」。";
+            if (backupPath.Length > 0) message += "\r\n已备份覆盖前的「" + GetText(result, "previousTitle") + "」。";
+            if (result.ContainsKey("pinWarning")) message += "\r\n" + GetText(result, "pinWarning");
             try { await RefreshSlots(output.Text); }
             catch (Exception ex) { message += "\r\n刷新列表时遇到问题：" + ex.Message; }
             status.Text = message;
         }
-        catch (Exception ex) { status.Text = ex.Message; }
+        catch (Exception ex) { problem = ex.Message; }
         finally { SetBusy(false); }
+        if (problem != null) {
+            await LoadSlots(true);
+            status.Text = problem + (nextKey == null ? "\r\n" + status.Text : "");
+        }
     }
 
-    private async Task RestoreBackup()
+    private async Task RestoreBackup(string thisBackup = null)
     {
         if (busy) return;
+        RememberInput();
         var args = Arguments();
+        if (thisBackup != null) args["name"] = thisBackup;
         SetBusy(true);
         try {
             var result = await Task.Run(() => Runner.Call("backups", args));
-            using (var dialog = new BackupDialog((IEnumerable)result["rows"], args)) {
+            args.Remove("name");
+            using (var dialog = new BackupDialog((IEnumerable)result["rows"], args, thisBackup != null)) {
                 var answer = dialog.ShowDialog(this);
                 await dialog.PendingPreview;
                 if (answer != DialogResult.OK) return;
@@ -514,12 +605,10 @@ public sealed class CashForm : Form
             }
             status.Text = "正在校验备份并还原原槽…";
             var restored = await Task.Run(() => Runner.Call("restore", args));
-            output.Text = GetText(restored, "path");
-            backupPath = GetText(restored, "backupPath");
-            openBackup.Visible = backupPath.Length > 0;
+            ShowResult(restored);
             string message = restored.ContainsKey("alreadyRestored") ? "原槽已是所选备份。" :
                 "已还原 " + GetText(restored, "slot") + "「" + GetText(restored, "title") + "」。";
-            if (openBackup.Visible) message += "还原前的进度已备份。";
+            if (backupPath.Length > 0) message += "还原前的进度已备份。";
             try { await RefreshSlots(output.Text); }
             catch (Exception ex) { message += "\r\n" + ex.Message; }
             status.Text = message;
@@ -564,7 +653,7 @@ public sealed class CashForm : Form
                 return;
             }
             string question = "发现 v" + latest.ToString(3) + "。下载、校验后将重启并替换当前程序。";
-            if (draft.Count > 0) question += "\r\n当前有尚未保存的目标金额。";
+            if (drafts.Values.Any(values => values.Count > 0)) question += "\r\n本次打开的槽位中有尚未保存的目标金额。";
             if (MessageBox.Show(this, question + "\r\n现在安装吗？", "更新资金工具", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
                 status.Text = "已取消安装。"; return;

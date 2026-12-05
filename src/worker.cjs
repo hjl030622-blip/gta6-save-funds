@@ -101,6 +101,37 @@ function originalTarget(root, slots, name) {
   return { slot: name, version: 'v1', previous: null };
 }
 
+function slotStamp(slot) {
+  return slot ? [slot.slot, path.basename(slot.slotDir), slot.hash].join('/') : '';
+}
+
+function pinFile(root) {
+  return path.join(backupDirs(root).profile, 'fixed-slot.txt');
+}
+
+function readPin(root) {
+  try { return fs.readFileSync(pinFile(root), 'utf8').trim(); }
+  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+}
+
+function writePin(root, stamp) {
+  const file = pinFile(root);
+  if (!stamp) { fs.rmSync(file, { force: true }); return; }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp';
+  try {
+    fs.writeFileSync(tmp, stamp, { flush: true });
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+function saveTarget(root, slots, pin) {
+  if (!pin) return destination(root, slots);
+  const match = /^(SARC00(?:0[0-9]|1[0-4]))\/v[1-9]\d{0,19}\/[a-f0-9]{64}$/.exec(pin);
+  if (!match) return { error: '固定测试槽记录无法识别。可点「解除固定」恢复普通保存。' };
+  return originalTarget(root, slots, match[1]);
+}
+
 function stageFiles(root, slotName, revision, files, commit) {
   const members = Object.keys(files);
   if (!members.includes('manifest') || members.some(n => n !== 'manifest' && !/^\d+$/.test(n))) {
@@ -194,7 +225,8 @@ function publish(root, target, candidate, resolveTarget) {
         fs.renameSync(old.slotDir, path.join(temp, 'backed-up-revision'));
       }
     } catch { /* The new revision is committed. A busy old revision can stay in its slot. */ }
-    return { path: finalPath, overwritten: true, previousTitle: old.title, backupPath };
+    return { path: finalPath, overwritten: true, previousTitle: old.title, backupPath,
+      backupName: path.basename(path.dirname(path.dirname(backupPath))) };
   });
 }
 
@@ -229,13 +261,13 @@ function openBackup(root, scope, name) {
   return { dir, save };
 }
 
-function listBackups(root, slots) {
+function listBackups(root, slots, requestedName) {
   const rows = [];
   for (const [scope, base] of Object.entries(backupDirs(root))) {
-    if (!fs.existsSync(base)) continue;
+    if ((requestedName && scope !== 'profile') || !fs.existsSync(base)) continue;
     for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       const match = groupName.exec(entry.name);
-      if (!entry.isDirectory() || !match) continue;
+      if (!entry.isDirectory() || !match || (requestedName && entry.name !== requestedName)) continue;
       const slot = match[1], row = { scope, name: entry.name, slot, version: match[2] };
       try {
         const { save, dir } = openBackup(root, scope, entry.name);
@@ -247,6 +279,7 @@ function listBackups(root, slots) {
       rows.push(row);
     }
   }
+  if (requestedName && !rows.length) throw Error('在当前存档目录的备份中找不到本次覆盖记录。');
   return { rows: rows.sort((a, b) => (b.backedUpAt || 0) - (a.backedUpAt || 0) || a.slot.localeCompare(b.slot)) };
 }
 
@@ -325,12 +358,27 @@ function handle(command, args) {
   const root = fs.realpathSync(givenRoot);
   const issues = [], slots = listSlots(root, issues);
   if (command === 'list') {
-    const next = destination(root, slots);
-    return { root, image, slots, issues, next: {
+    const pin = readPin(root), next = saveTarget(root, slots, pin);
+    return { root, image, slots, issues, pin, next: {
       slot: next.slot, previousTitle: next.previous?.title, error: next.error, key: destinationKey(next),
+      previousSavedUnixSeconds: next.previous?.savedUnixSeconds,
+      needsReview: Boolean(pin && !next.error && slotStamp(next.previous) !== pin),
     } };
   }
-  if (command === 'backups') return listBackups(root, slots);
+  if (command === 'setTestSlot') {
+    if (args.expectedPin !== readPin(root)) throw Error('固定设置已变化，请刷新后重试。');
+    let pin = '';
+    if (args.clear !== true) {
+      const saved = selectSlot(args, root, slots);
+      if (!manualName.test(saved.slot) || saved.hash !== args.expectedSourceHash) {
+        throw Error('刚保存的手动档已变化，请重新生成测试档后固定。');
+      }
+      pin = slotStamp(saved);
+    }
+    writePin(root, pin);
+    return { pin };
+  }
+  if (command === 'backups') return listBackups(root, slots, args.name);
   if (command === 'compatibility') return compatibility(root, image, slots, issues, args);
   if (!image || !fs.existsSync(image)) throw Error('找不到格式参考文件。请从工具目录选择 format-data\\ASAV-v2.bin。');
   if (command === 'previewBackup') return previewBackup(root, image, slots, args);
@@ -342,11 +390,15 @@ function handle(command, args) {
   }
   if (command !== 'create') throw Error('无法识别操作。');
   const amounts = requestedAmounts(args), projects = Object.keys(amounts);
-  const target = destination(root, slots);
+  const pin = readPin(root), target = saveTarget(root, slots, pin);
   if (target.error) throw Error(target.error);
-  if ((args.expectedDestination && args.expectedDestination !== destinationKey(target)) ||
+  if ((args.expectedPin ?? '') !== pin ||
+      ((pin || args.expectedDestination) && args.expectedDestination !== destinationKey(target)) ||
       (args.expectedSourceHash && args.expectedSourceHash !== source.hash)) {
     throw Error('来源或目标槽位已变更。请刷新后查看最新的保存位置。');
+  }
+  if (pin && slotStamp(target.previous) !== pin && args.reviewedDestination !== destinationKey(target)) {
+    throw Error('固定测试槽已变化。请核对最新标题和时间后再写入。');
   }
   const manual = source.slot === 'SARC0015' ? slots.find(s => s.slot !== 'SARC0015') : source;
   if (!manual) throw Error('请先在游戏内保存一次手动档，作为新槽位的格式模板。');
@@ -356,12 +408,17 @@ function handle(command, args) {
     '资金测试 ' + Object.keys(labels).filter(k => Object.hasOwn(amounts, k)).map(k => labels[k] + amounts[k]).join(' / ');
   const candidate = makeManualCopy(image, source.slotDir, manual.slotDir, target.slot, title, amounts);
   const saved = publish(root, target, candidate, current => {
-    if (!current.some(s => s.slotDir === source.slotDir && s.hash === candidate.sourceHash)) {
+    if (source.hash !== candidate.sourceHash || !current.some(s => s.slotDir === source.slotDir && s.hash === source.hash)) {
       throw Error('来源存档已更新。请刷新后重新读取金额。');
     }
-    return destination(root, current);
+    if (readPin(root) !== pin) throw Error('固定设置在保存期间已变化，请刷新后重试。');
+    return saveTarget(root, current, pin);
   });
-  const result = { slot: target.slot, title, ...saved, changes: candidate.changes };
+  const result = { slot: target.slot, title, ...saved, hash: candidate.hash, changes: candidate.changes };
+  if (pin) {
+    try { writePin(root, slotStamp({ slot: target.slot, slotDir: saved.path, hash: candidate.hash })); }
+    catch (err) { result.pinWarning = '本次存档已写入，固定记录更新失败。下次保存时请重新核对。' + err.message; }
+  }
   if (projects.length === 1) Object.assign(result, { before: candidate.changes[0].before, after: amounts[projects[0]] });
   return result;
 }

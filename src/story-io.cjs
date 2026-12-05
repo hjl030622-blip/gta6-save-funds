@@ -130,7 +130,7 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
   const changes = Object.entries(amounts).map(([account, value]) => ({
     account, before: before.wallets[account].cash, after: value,
   }));
-  return { files: nativeFiles(result), verify, changes, sourceHash: source.container.meta.sha256 };
+  return { files: nativeFiles(result), verify, changes, hash: result.meta.sha256, sourceHash: source.container.meta.sha256 };
 }
 
 module.exports = { readSave, saveReader, makeManualCopy, nativeFiles };

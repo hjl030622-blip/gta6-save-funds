@@ -15,7 +15,7 @@ $slots = Join-Path $work 'slots'
 $exe = Join-Path $work 'funds.exe'
 
 function Require($condition, [string]$message) { if (!$condition) { throw $message } }
-function Request([string]$command, [hashtable]$arguments = @{}) {
+function Request([string]$command, [hashtable]$arguments = @{}, [switch]$ExpectError) {
     $arguments.root = $slots
     $arguments.image = (Resolve-Path -LiteralPath $Image).ProviderPath
     $inFile = Join-Path $work 'request.json'
@@ -28,6 +28,10 @@ function Request([string]$command, [hashtable]$arguments = @{}) {
     $process = [Diagnostics.Process]::Start($start)
     try { $process.WaitForExit() } finally { $process.Dispose() }
     $reply = Get-Content -LiteralPath $outFile -Raw | ConvertFrom-Json -AsHashtable
+    if ($ExpectError) {
+        Require (!$reply.ok) "应拒绝的请求已执行：$command"
+        return $reply.error
+    }
     Require $reply.ok $reply.error
     return $reply.result
 }
@@ -105,6 +109,57 @@ try {
     Require (Test-Path -LiteralPath $restored.backupPath -PathType Container) '还原前的进度未备份。'
     Write-Output '通过：满槽连续覆盖、仅改活期、备份还原、其他手动槽和自动档逐文件校验。'
     if ($PreviousProgram) { Write-Output '通过：旧版生成备份，新版对比原槽、原位置还原并回读金额。' }
+
+    $fixed = $write.slot
+    $unchanged = Fingerprint $slots $fixed
+    $pin = Request setTestSlot @{expectedPin='';slotDir=$write.path;expectedSourceHash=$write.hash}
+    Require ($pin.pin.StartsWith("$fixed/")) '固定槽记录不匹配。'
+    $last = $write
+    $names = @()
+    foreach ($sampleWrite in @(
+        @{from=$source; amount=@{checking=8763}},
+        @{from=$list.slots.Where({$_.slotDir -eq $free.path})[0]; amount=@{checking=8763}},
+        @{from=$source; amount=@{jason=2713}})) {
+        $plan = Request list
+        $prior = Request inspect @{slotDir=$last.path}
+        Require ($plan.next.slot -eq $fixed -and !$plan.next.needsReview -and
+            $prior.savedUnixSeconds -eq $plan.next.previousSavedUnixSeconds) '固定槽预览不匹配。'
+        $last = Request create @{slotDir=$sampleWrite.from.slotDir;expectedSourceHash=$sampleWrite.from.hash;
+            amounts=$sampleWrite.amount;expectedDestination=$plan.next.key;expectedPin=$plan.pin}
+        $names += $last.backupName
+        $exact = (Request backups @{name=$last.backupName}).rows
+        Require ($exact.Count -eq 1 -and $exact[0].name -eq $last.backupName -and $exact[0].scope -eq 'profile') '快捷入口未命中本次备份。'
+        $pair = Request previewBackup @{name=$last.backupName;scope='profile'}
+        foreach ($k in $amounts.Keys) { Require ($pair.backup.wallets[$k].cash -eq $prior.wallets[$k].cash) "同名备份预览不符：$k" }
+        Require ($pair.backup.completionPercent -eq $prior.completionPercent -and
+            $last.slot -eq $fixed -and (Fingerprint $slots $fixed) -eq $unchanged) '固定槽复用影响其他进度。'
+    }
+    Require (($names | Sort-Object -Unique).Count -eq 3) '三次覆盖没有返回三个独立备份。'
+    $previousPlan = Request list
+    $previousRow = (Request backups @{name=$names[0]}).rows[0]
+    $savedDir = Join-Path (Split-Path (Split-Path (Split-Path $last.backupPath))) $previousRow.name
+    $savedVersion = Join-Path (Join-Path $savedDir (Split-Path (Split-Path $last.path) -Leaf)) $previousRow.version
+    $gameRevision = Join-Path (Split-Path $last.path) ('v' + (1 + [uint64](Split-Path $last.path -Leaf).Substring(1)))
+    Copy-Item -LiteralPath $savedVersion -Destination $gameRevision -Recurse
+    $changed = Request list
+    Require ($changed.next.needsReview -and $changed.next.previousTitle -eq $previousRow.title -and
+        $changed.next.previousSavedUnixSeconds -eq $previousRow.savedUnixSeconds) '未显示游戏重存后的标题与时间。'
+    $beforeReview = Fingerprint $slots
+    $attempt = @{slotDir=$source.slotDir;expectedSourceHash=$source.hash;amounts=@{jason=2714};
+        expectedDestination=$previousPlan.next.key;expectedPin=$changed.pin}
+    $null = Request create $attempt -ExpectError
+    $attempt.expectedDestination = $changed.next.key
+    $null = Request create $attempt -ExpectError
+    Require ((Fingerprint $slots) -eq $beforeReview) '核对前写入了存档。'
+    $attempt.reviewedDestination = $changed.next.key
+    $approved = Request create $attempt
+    Require ($approved.slot -eq $fixed -and (Fingerprint $approved.backupPath) -eq (Fingerprint $savedVersion) -and
+        (Fingerprint $slots $fixed) -eq $unchanged) '核对后未正确备份并写入同一槽。'
+    $finalPin = (Request list).pin
+    $null = Request setTestSlot @{clear=$true;expectedPin=$finalPin}
+    $ordinary = Request list
+    Require (!$ordinary.pin -and $ordinary.next.slot -ne $fixed) '解除固定后未恢复最旧手动档分配。'
+    Write-Output '通过：连续三次固定槽写入、同名备份精确定位、游戏重存后重新核对及解除固定。'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).ProviderPath
     if ((Split-Path -Parent $resolved) -ne $testHome -or (Split-Path -Leaf $resolved) -ne $id) { throw '临时测试目录不匹配。' }

@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -69,6 +70,18 @@ internal static class Runner
     }
 
     public static Dictionary<string, object> Call(string command, Dictionary<string, object> args)
+    {
+        if (command != "create" && command != "restore" && command != "setTestSlot") return RunWorker(command, args);
+        // Both the slot and its pin are updated by the same writer, across app windows.
+        using (var writer = new Mutex(false, @"Local\GTA6SaveFundsWriter")) {
+            try { if (!writer.WaitOne(10000)) throw new InvalidOperationException("另一窗口正在处理存档，请稍后重试。"); }
+            catch (AbandonedMutexException) { }
+            try { return RunWorker(command, args); }
+            finally { writer.ReleaseMutex(); }
+        }
+    }
+
+    private static Dictionary<string, object> RunWorker(string command, Dictionary<string, object> args)
     {
         string dir = RuntimeDirectory();
         var start = new ProcessStartInfo {
