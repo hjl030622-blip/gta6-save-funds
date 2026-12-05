@@ -199,6 +199,7 @@ public sealed class CashForm : Form
             status.Text = "已用当前金额替换本槽草稿。";
         };
         hints.SetToolTip(pinSlot, "先保存一次，将刚生成的手动档固定为后续的写入位置。");
+        hints.SetToolTip(inventory, "对比背包和任务，或将资金与随身物品合并保存。");
         hints.SetToolTip(fixedAmounts, "杰森 $2,712、露西亚 $3,456、共享活期 $8,765");
         openBackup.Click += delegate {
             try {
@@ -626,13 +627,23 @@ public sealed class CashForm : Form
         RememberInput();
         SetBusy(true);
         try {
-            using (var dialog = new InventoryDialog(slots.Items.Cast<Slot>().ToArray(),
-                (Slot)slots.SelectedItem, Arguments(), pin, nextTarget)) {
+            var available = slots.Items.Cast<Slot>().ToArray();
+            var initial = new Dictionary<string, Dictionary<string, int>>();
+            foreach (var slot in available) {
+                Dictionary<string, int> values;
+                if (drafts.TryGetValue(Path.Combine(root.Text, slot.Id), out values))
+                    initial[slot.Hash] = new Dictionary<string, int>(values);
+            }
+            using (var dialog = new InventoryDialog(available, (Slot)slots.SelectedItem,
+                Arguments(), pin, nextTarget, initial)) {
                 UseWaitCursor = false;
                 dialog.ShowDialog(this);
-                if (dialog.Saved != null) ShowResult(dialog.Saved);
+                if (dialog.Saved != null) {
+                    drafts.Remove(Path.Combine(root.Text, dialog.SavedSourceId));
+                    ShowResult(dialog.Saved);
+                }
                 if (dialog.Saved != null || dialog.PinChanged) {
-                    await RefreshSlots(dialog.Saved == null ? null : output.Text, true);
+                    await RefreshSlots(dialog.Saved == null ? null : output.Text, dialog.Saved == null);
                     status.Text = dialog.Message;
                     if (dialog.Saved != null && backupName.Length > 0) status.Text += "\r\n可点「查看本次备份」还原覆盖前的存档。";
                 }

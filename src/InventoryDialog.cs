@@ -12,12 +12,16 @@ internal sealed class InventoryDialog : Form
     private string pin;
     private Dictionary<string, object> next;
     private bool busy;
-    private readonly ComboBox first = Picker("对照存档 A"), second = Picker("来源存档 B"), actor = Picker("香烟所属角色");
+    private readonly ComboBox first = Picker("对照存档 A"), second = Picker("来源存档 B");
     private readonly Button compare = new Button { Text = "读取并对比", AutoSize = true };
     private readonly Button fix = new Button { Text = "将 B 固定为测试槽", AutoSize = true };
-    private readonly Button write = new Button { Text = "保存到固定测试槽", AutoSize = true };
-    private readonly NumericUpDown amount = new NumericUpDown { Minimum = 1, Maximum = 40, Width = 60, AccessibleName = "目标香烟数量" };
-    private readonly Label mission = LabelFor(""), note = LabelFor(""), current = LabelFor(""), target = LabelFor("");
+    private readonly Button write = new Button { Text = "保存全部修改", AutoSize = true };
+    private readonly Label mission = LabelFor(""), note = LabelFor(""), target = LabelFor("");
+    private readonly TableLayoutPanel editor = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4 };
+    private readonly TabPage comparison = new TabPage("背包差异");
+    private readonly Dictionary<string, Dictionary<string, int>> drafts;
+    private readonly List<EditField> fields = new List<EditField>();
+    private string loadedHash;
     private readonly DataGridView grid = new DataGridView {
         Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
         RowHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
@@ -26,24 +30,29 @@ internal sealed class InventoryDialog : Form
     internal Dictionary<string, object> Saved { get; private set; }
     internal bool PinChanged { get; private set; }
     internal string Message { get; private set; }
+    internal string SavedSourceId { get; private set; }
 
-    private sealed class Pocket
+    private sealed class EditField
     {
-        public Dictionary<string, object> Data;
-        public override string ToString() { return ActorName(CashForm.GetText(Data, "actor")); }
+        public string Key, Name;
+        public int Current, Limit;
+        public Dictionary<string, object> Stack;
+        public NumericUpDown Input;
+        public bool Changed { get { return Input.Value != Current; } }
     }
 
     internal InventoryDialog(CashForm.Slot[] slots, CashForm.Slot selected, Dictionary<string, object> args,
-        string currentPin, Dictionary<string, object> destination)
+        string currentPin, Dictionary<string, object> destination, Dictionary<string, Dictionary<string, int>> initialDrafts)
     {
         common = args; pin = currentPin; next = destination;
+        drafts = initialDrafts;
         Text = "背包与任务";
         Font = new Font("Microsoft YaHei UI", 10F);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
-        MinimumSize = new Size(740, 500); ClientSize = new Size(950, 590);
+        MinimumSize = new Size(740, 545); ClientSize = new Size(950, 620);
         var page = new TableLayoutPanel {
-            Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 8
+            Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 6
         };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -54,27 +63,24 @@ internal sealed class InventoryDialog : Form
         page.Controls.Add(LabelFor("来源存档 B"), 0, 1); page.Controls.Add(second, 1, 1);
         Wide(page, Flow(compare, note), 2);
         Wide(page, mission, 3);
-        Wide(page, grid, 4);
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var editPage = new TabPage("资金与物品") { Padding = new Padding(8), AutoScroll = true };
+        foreach (int weight in new[] { 30, 20, 25, 25 }) editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, weight));
+        editPage.Controls.Add(editor); comparison.Controls.Add(grid);
+        tabs.TabPages.Add(editPage); tabs.TabPages.Add(comparison);
+        Wide(page, tabs, 4);
         foreach (string name in new[] { "角色", "物品", "A 数量", "B 数量", "物品编号", "物品叠编号", "容器编号", "容器槽位" })
             grid.Columns.Add(name, name);
-        Wide(page, Flow(LabelFor("修改 B 的随身香烟"), actor, current, LabelFor("目标数量"), amount, write), 5);
-        Wide(page, Flow(target, fix), 6);
+        Wide(page, Flow(write, fix, target), 5);
         first.Items.AddRange(slots); second.Items.AddRange(slots);
         int index = Array.IndexOf(slots, selected);
         first.SelectedIndex = index + 1 < slots.Length ? index + 1 : Math.Max(0, index - 1);
         second.SelectedItem = selected;
         first.SelectedIndexChanged += delegate { InvalidateReport(); };
         second.SelectedIndexChanged += delegate { InvalidateReport(); };
-        actor.SelectedIndexChanged += delegate {
-            var row = actor.SelectedItem as Pocket;
-            current.Text = row == null ? "" : "当前 " + row.Data["quantity"] + " 支";
-            if (row != null) amount.Value = Convert.ToDecimal(row.Data["quantity"]);
-            EnableActions();
-        };
-        amount.ValueChanged += delegate { EnableActions(); };
         compare.Click += async delegate { await Compare(); };
         fix.Click += async delegate { await PinSecond(); };
-        write.Click += async delegate { await SaveItem(); };
+        write.Click += async delegate { await SaveChanges(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) { if (busy) e.Cancel = true; };
         Shown += async delegate { await Compare(); };
         EnableActions();
@@ -102,23 +108,31 @@ internal sealed class InventoryDialog : Form
     }
     private void InvalidateReport()
     {
-        grid.Rows.Clear(); actor.Items.Clear(); current.Text = ""; mission.Text = "";
+        if (loadedHash != null) drafts[loadedHash] = fields.Where(f => f.Changed)
+            .ToDictionary(f => f.Key, f => Decimal.ToInt32(f.Input.Value));
+        loadedHash = null;
+        fields.Clear();
+        while (editor.Controls.Count > 0) editor.Controls[0].Dispose();
+        editor.RowCount = 0;
+        grid.Rows.Clear(); comparison.Text = "背包差异"; mission.Text = "";
         note.Text = "选择存档后点「读取并对比」。"; EnableActions();
     }
     private void EnableActions()
     {
         var b = second.SelectedItem as CashForm.Slot;
-        var row = actor.SelectedItem as Pocket;
         string error = CashForm.GetText(next, "error");
         bool fixedSlot = !String.IsNullOrEmpty(pin);
-        target.Text = !fixedSlot ? "物品测试需要固定一个手动槽。" : error.Length > 0 ? error :
-            "写入固定测试槽 " + CashForm.GetText(next, "slot") + "　" + CashForm.GetText(next, "previousTitle");
+        bool hasItems = fields.Any(f => f.Stack != null && f.Changed);
+        bool invalid = fields.Any(f => f.Input.Value > f.Limit);
+        string mode = fixedSlot ? "固定测试槽 " : next.ContainsKey("previousTitle") ? "最旧手动槽 " : "空手动槽 ";
+        target.Text = invalid ? "目标值超出本档范围，请调整后再保存。" : hasItems && !fixedSlot ? "保存物品前需固定一个手动槽。" :
+            error.Length > 0 ? error : "写入" + mode + CashForm.GetText(next, "slot") + "　" + CashForm.GetText(next, "previousTitle");
         first.Enabled = second.Enabled = compare.Enabled = !busy;
         fix.Visible = !fixedSlot;
         fix.Enabled = !busy && b != null && b.Id != "SARC0015";
-        actor.Enabled = amount.Enabled = !busy && row != null;
-        write.Enabled = !busy && row != null && fixedSlot && error.Length == 0 &&
-            amount.Value != Convert.ToDecimal(row.Data["quantity"]);
+        editor.Enabled = !busy;
+        write.Enabled = !busy && !invalid && loadedHash != null && b != null && loadedHash == b.Hash &&
+            (!hasItems || fixedSlot) && error.Length == 0 && fields.Any(f => f.Changed);
         UseWaitCursor = busy;
     }
     private Dictionary<string, object> ArgumentsB()
@@ -133,6 +147,53 @@ internal sealed class InventoryDialog : Form
             case "unrecorded": return "未见完成记录";
             default: return "记录待核对";
         }
+    }
+
+    private void AddField(string key, string name, string unit, int? current, int min, int max,
+        Dictionary<string, object> stack = null)
+    {
+        int row = editor.RowCount++;
+        editor.Controls.Add(LabelFor(name), 0, row);
+        editor.Controls.Add(LabelFor(current.HasValue ? current.Value.ToString("N0") + unit : "—"), 1, row);
+        if (!current.HasValue) { editor.Controls.Add(LabelFor("本档不可修改"), 2, row); return; }
+        Dictionary<string, int> draft;
+        int wanted;
+        if (!drafts.TryGetValue(loadedHash, out draft) || !draft.TryGetValue(key, out wanted)) wanted = current.Value;
+        var input = new NumericUpDown { AccessibleName = name + "目标值", Minimum = min, Maximum = Math.Max(max, wanted),
+            Value = wanted, ThousandsSeparator = true, Width = 135, TextAlign = HorizontalAlignment.Right };
+        fields.Add(new EditField { Key = key, Name = name, Current = current.Value, Limit = max, Stack = stack, Input = input });
+        editor.Controls.Add(input, 2, row);
+        editor.Controls.Add(LabelFor(min.ToString("N0") + " – " + max.ToString("N0") + unit), 3, row);
+        input.ValueChanged += delegate { EnableActions(); };
+    }
+
+    private void ShowEditor(Dictionary<string, object> result)
+    {
+        loadedHash = ((CashForm.Slot)second.SelectedItem).Hash;
+        editor.SuspendLayout();
+        try {
+            string[] titles = { "项目", "B 当前值", "目标值", "本档测试范围" };
+            editor.RowCount = 1;
+            for (int i = 0; i < titles.Length; i++) editor.Controls.Add(LabelFor(titles[i]), i, 0);
+            var wallets = (Dictionary<string, object>)result["wallets"];
+            foreach (string key in new[] { "jason", "lucia", "checking" }) {
+                var w = (Dictionary<string, object>)wallets[key];
+                bool available = Convert.ToBoolean(w["available"]) && w["cash"] != null;
+                AddField(key, key == "checking" ? "共享银行活期" : ActorName(key) + "随身现金", " 美元",
+                    available ? (int?)Convert.ToInt32(w["cash"]) : null, 0,
+                    key == "checking" ? Convert.ToInt32(w["max"]) : 20000);
+            }
+            var pockets = ((IEnumerable)result["editable"]).Cast<Dictionary<string, object>>().ToList();
+            foreach (var r in pockets.OrderBy(v => CashForm.GetText(v, "actor")).ThenBy(v => CashForm.GetText(v, "name"))) {
+                string actor = CashForm.GetText(r, "actor"), name = CashForm.GetText(r, "name");
+                AddField(actor + "/" + r["item"], ActorName(actor) + " · " + name, name == "香烟" ? " 支" : " 个",
+                    Convert.ToInt32(r["quantity"]), Convert.ToInt32(r["min"]), Convert.ToInt32(r["max"]), r);
+            }
+            if (pockets.Count == 0) {
+                var empty = LabelFor("B 中没有可修改的随身香烟或 Zombix。");
+                editor.Controls.Add(empty, 0, editor.RowCount++); editor.SetColumnSpan(empty, 4);
+            }
+        } finally { editor.ResumeLayout(); }
     }
     private async Task Compare()
     {
@@ -150,9 +211,8 @@ internal sealed class InventoryDialog : Form
                 grid.Rows.Add(ActorName(CashForm.GetText(r, "actor")), name.Length == 0 ? "未命名物品" : name,
                     r["before"] ?? "无此叠", r["after"] ?? "无此叠", r["item"], r["guid"], r["parent"], r["slot"]);
             }
-            foreach (Dictionary<string, object> r in (IEnumerable)result["editable"]) actor.Items.Add(new Pocket { Data = r });
-            if (actor.Items.Count != 0) actor.SelectedIndex = 0;
-            else current.Text = "B 中未找到可修改的香烟叠";
+            comparison.Text = "背包差异（" + grid.Rows.Count + "）";
+            ShowEditor(result);
             note.Text = grid.Rows.Count == 0 ? "两份存档的背包数量相同。" : "共有 " + grid.Rows.Count + " 叠发生变化。";
         } catch (Exception ex) { InvalidateReport(); note.Text = ex.Message; }
         finally { busy = false; EnableActions(); }
@@ -173,23 +233,35 @@ internal sealed class InventoryDialog : Form
         } catch (Exception ex) { note.Text = ex.Message; if (PinChanged) next = new Dictionary<string, object> { { "error", "请重新打开背包窗口核对固定槽。" } }; }
         finally { busy = false; EnableActions(); }
     }
-    private async Task SaveItem()
+    private async Task SaveChanges()
     {
-        var row = ((Pocket)actor.SelectedItem).Data;
         var b = (CashForm.Slot)second.SelectedItem;
-        string change = ActorName(CashForm.GetText(row, "actor")) + "香烟 " + row["quantity"] + " → " + amount.Value + " 支";
-        string preview = "来源 " + b.Id + "　" + change + "\r\n" + target.Text;
+        if (!write.Enabled || b == null || b.Hash != loadedHash) return;
+        var amounts = new Dictionary<string, int>();
+        var items = new List<Dictionary<string, object>>();
+        var changes = new List<string>();
+        foreach (var f in fields.Where(f => f.Changed)) {
+            int value = Decimal.ToInt32(f.Input.Value);
+            changes.Add(f.Name + "　" + f.Current.ToString("N0") + " → " + value.ToString("N0"));
+            if (f.Stack == null) { amounts.Add(f.Key, value); continue; }
+            var row = f.Stack;
+            items.Add(new Dictionary<string, object> { { "actor", row["actor"] }, { "item", row["item"] },
+                { "guid", row["guid"] }, { "parent", row["parent"] }, { "before", f.Current }, { "quantity", value } });
+        }
+        string change = String.Join("\r\n", changes);
+        string preview = "来源 " + b.Id + "\r\n" + change + "\r\n" + target.Text;
         if (Convert.ToBoolean(next["needsReview"])) preview += "\r\n固定槽内容有变化，请核对标题与存档时间 " + BackupDialog.Date(next, "previousSavedUnixSeconds");
-        if (MessageBox.Show(this, preview, "确认物品测试存档", MessageBoxButtons.OKCancel,
+        if (MessageBox.Show(this, preview, "确认本次存档修改", MessageBoxButtons.OKCancel,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         var args = ArgumentsB();
         args["expectedPin"] = pin; args["expectedDestination"] = next["key"]; args["reviewedDestination"] = next["key"];
-        args["item"] = new Dictionary<string, object> { { "actor", row["actor"] }, { "guid", row["guid"] },
-            { "parent", row["parent"] }, { "before", row["quantity"] }, { "quantity", Decimal.ToInt32(amount.Value) } };
+        if (amounts.Count > 0) args["amounts"] = amounts;
+        if (items.Count > 0) args["items"] = items;
         busy = true; EnableActions(); note.Text = "正在写入并回读…";
         try {
-            Saved = await Task.Run(() => Runner.Call("createItem", args));
-            Message = "已保存到 " + CashForm.GetText(Saved, "slot") + "。" + change + "。";
+            Saved = await Task.Run(() => Runner.Call("create", args));
+            SavedSourceId = b.Id;
+            Message = "已保存到 " + CashForm.GetText(Saved, "slot") + "。\r\n" + change;
             if (Saved.ContainsKey("pinWarning")) Message += "\r\n" + CashForm.GetText(Saved, "pinWarning");
         } catch (Exception ex) { note.Text = ex.Message; }
         finally { busy = false; EnableActions(); }

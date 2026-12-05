@@ -5,10 +5,12 @@ const { joaat } = require('./vendor-story/vendor/workshop/hash.cjs');
 const { actorInventory, readStats } = require('./wallet.cjs');
 
 const cigarettes = joaat('consumable_pocket_cigarettes_001');
+const zombix = joaat('consumable_pocket_pills_001');
+const limits = new Map([[cigarettes, 40], [zombix, 5]]);
 const pocket = joaat('slotid_pocket');
 const characterList = '$0x1085013f';
 const itemNames = new Map([
-  [cigarettes, '香烟'], [joaat('consumable_pocket_pills_001'), 'Zombix'],
+  [cigarettes, '香烟'], [zombix, 'Zombix'],
   [joaat('consumable_pocket_cigars_001'), 'Macizo 雪茄'], [joaat('currency_cash'), '现金'],
   [joaat('consumable_drink_water_bottle_001'), 'Rainé 瓶装水'],
 ]);
@@ -41,15 +43,19 @@ function inspectInventory(doc) {
     const parents = exactColumn(doc, [...p, K.parents]);
     const indices = column(main[K.parent], [...p, K.main, K.parent]).values;
     const owner = characterGuid(doc, bag, p[5]);
-    const matches = bag.rows.filter(r => r.itemHash === cigarettes);
+    const counts = new Map();
+    for (const row of bag.rows) {
+      if (limits.has(row.itemHash)) counts.set(row.itemHash, (counts.get(row.itemHash) || 0) + 1);
+    }
     for (const row of bag.rows) {
       if (!row.registered) continue;
       const stack = { actor, item: hex(row.itemHash), name: itemNames.get(row.itemHash) || '',
         slot: hex(row.slotHash), guid: ids[row.row], parent: parents[indices[row.row]], quantity: row.quantity };
       stacks.push(stack);
-      if (matches.length === 1 && row.itemHash === cigarettes && row.slotHash === pocket &&
-          !row.equipped && stack.parent === owner && row.quantity >= 1 && row.quantity <= 40) {
-        editable.push({ ...stack, min: 1, max: 40, quantityPath: row.quantityPath });
+      const max = limits.get(row.itemHash);
+      if (counts.get(row.itemHash) === 1 && row.slotHash === pocket && !row.equipped &&
+          stack.parent === owner && row.quantity >= 1 && row.quantity <= max) {
+        editable.push({ ...stack, min: 1, max, quantityPath: row.quantityPath });
       }
     }
   }
@@ -73,14 +79,36 @@ function differences(first, second) {
   return changes;
 }
 
-function existingStack(doc, request, expected) {
-  const row = inspectInventory(doc).editable.find(r => r.actor === request.actor &&
-    r.guid === request.guid && r.parent === request.parent);
-  if (!row || row.quantity !== expected) throw Error('所选角色的香烟叠已变化，或本档无法确认该物品叠。请重新对比。');
-  if (!Number.isSafeInteger(request.quantity) || request.quantity < row.min || request.quantity > row.max) {
-    throw Error('香烟数量须为 1 至 40 之间的整数。');
-  }
-  return row;
+function requestedItems(args, legacy) {
+  if (legacy && (!args.item || args.items !== undefined)) throw Error('请选择一个已有的随身物品叠。');
+  if (!legacy && args.item !== undefined) throw Error('合并保存使用物品清单 items。');
+  const items = legacy ? [{ ...args.item, item: args.item.item ?? hex(cigarettes) }] :
+    (args.items === undefined ? [] : args.items);
+  if (!Array.isArray(items)) throw Error('物品清单无效。');
+  const seen = new Set();
+  return items.map(r => {
+    const spec = r && [...limits.keys()].find(hash => hex(hash) === r.item);
+    if (!spec || !['jason','lucia'].includes(r.actor) || typeof r.guid !== 'string' || typeof r.parent !== 'string') {
+      throw Error('请选择所列角色已识别的物品叠。');
+    }
+    const key = r.actor + '/' + r.item, max = limits.get(spec), name = itemNames.get(spec);
+    if (seen.has(key)) throw Error('同一角色的同种物品不能重复提交。');
+    if (!Number.isSafeInteger(r.quantity) || r.quantity < 1 || r.quantity > max) throw Error(name + '数量须为 1 至 ' + max + ' 之间的整数。');
+    if (r.before === r.quantity) throw Error(name + '的目标数量与当前数量相同。');
+    seen.add(key);
+    return { actor: r.actor, item: r.item, name, guid: r.guid, parent: r.parent, before: r.before, quantity: r.quantity };
+  });
+}
+
+function matchItems(doc, items, expected) {
+  if (!items.length) return [];
+  const { editable } = inspectInventory(doc);
+  return items.map(item => {
+    const row = editable.find(r => r.actor === item.actor && r.item === item.item &&
+      r.guid === item.guid && r.parent === item.parent);
+    if (!row || row.quantity !== item[expected]) throw Error(item.name + '的物品叠已变化，请重新读取来源档。');
+    return { path: row.quantityPath, value: item.quantity };
+  });
 }
 
 function missionState(doc) {
@@ -100,4 +128,4 @@ function missionState(doc) {
   return { name, state: 'unknown' };
 }
 
-module.exports = { inspectInventory, differences, existingStack, missionState };
+module.exports = { inspectInventory, differences, requestedItems, matchItems, missionState };

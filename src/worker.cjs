@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { load, encode, sha } = require('./vendor-story/lib/storage.cjs');
 const { readSave, saveReader, makeManualCopy, nativeFiles, compareSaves } = require('./story-io.cjs');
+const { differences, requestedItems } = require('./inventory.cjs');
 
 const manualName = /^SARC00(?:0[0-9]|1[0-4])$/;
 const labels = { jason: '杰森随身现金', lucia: '露西亚随身现金', checking: '共享银行活期' };
@@ -230,9 +231,11 @@ function publish(root, target, candidate, resolveTarget) {
   });
 }
 
-function requestedAmounts(args) {
-  const amounts = args.amounts ?? { [args.actor]: args.amount };
-  if (!amounts || typeof amounts !== 'object' || Array.isArray(amounts) || !Object.keys(amounts).length) {
+function requestedAmounts(args, hasItems) {
+  const single = args.actor !== undefined || args.amount !== undefined;
+  if (single && args.amounts !== undefined) throw Error('请只提交一组目标金额。');
+  const amounts = args.amounts === undefined ? (single ? { [args.actor]: args.amount } : {}) : args.amounts;
+  if (!amounts || typeof amounts !== 'object' || Array.isArray(amounts) || (!hasItems && !Object.keys(amounts).length)) {
     throw Error('请至少输入一个目标金额。');
   }
   for (const [actor, value] of Object.entries(amounts)) {
@@ -287,7 +290,7 @@ function previewBackup(root, image, slots, args) {
   const { save } = openBackup(root, args.scope, args.name);
   const target = originalTarget(root, slots, save.meta.slot);
   if (target.error) throw Error(target.error);
-  const read = saveReader(image);
+  const read = saveReader(image, true);
   const result = { backup: read(save), current: null, currentTitle: target.previous?.title ?? '空槽',
     targetKey: destinationKey(target) };
   if (target.previous) {
@@ -296,6 +299,11 @@ function previewBackup(root, image, slots, args) {
     try { result.current = read(current); }
     catch (err) { result.currentError = formatError(err); }
   }
+  const error = result.backup.inventoryError || result.current?.inventoryError || result.currentError;
+  result.itemChanges = error ? null : differences(result.current?.stacks ?? [], result.backup.stacks);
+  if (error) result.itemError = error;
+  delete result.backup.stacks;
+  if (result.current) delete result.current.stacks;
   return result;
 }
 
@@ -396,12 +404,10 @@ function handle(command, args) {
     return readSave(image, source.slotDir);
   }
   if (command !== 'create' && command !== 'createItem') throw Error('无法识别操作。');
-  const isItem = command === 'createItem';
-  const amounts = isItem ? {} : requestedAmounts(args), projects = Object.keys(amounts);
+  const items = requestedItems(args, command === 'createItem');
+  const amounts = requestedAmounts(args, items.length > 0), projects = Object.keys(amounts);
   const pin = readPin(root), target = saveTarget(root, slots, pin);
-  const item = isItem ? args.item : null;
-  if (isItem && (!pin || !item || args.expectedSourceHash !== source.hash || args.amounts ||
-      !['jason','lucia'].includes(item.actor))) {
+  if (items.length && (!pin || args.expectedSourceHash !== source.hash)) {
     throw Error('物品测试需要固定手动槽和已对比的角色物品叠。请先核对来源与测试槽。');
   }
   if (target.error) throw Error(target.error);
@@ -417,9 +423,13 @@ function handle(command, args) {
   if (!manual) throw Error('请先在游戏内保存一次手动档，作为新槽位的格式模板。');
   const labels = { jason: '杰森', lucia: '露西亚', checking: '活期' };
   const singleLabels = { jason: '杰森现金测试', lucia: '露西亚现金测试', checking: '共享活期测试' };
-  const title = isItem ? labels[item.actor] + '香烟测试 ' + item.quantity : projects.length === 1 ? singleLabels[projects[0]] + ' ' + amounts[projects[0]] :
-    '资金测试 ' + Object.keys(labels).filter(k => Object.hasOwn(amounts, k)).map(k => labels[k] + amounts[k]).join(' / ');
-  const candidate = makeManualCopy(image, source.slotDir, manual.slotDir, target.slot, title, amounts, item);
+  const parts = Object.keys(labels).filter(k => Object.hasOwn(amounts, k)).map(k => labels[k] + amounts[k]);
+  parts.push(...items.map(item => labels[item.actor] + item.name + item.quantity));
+  let title;
+  if (projects.length === 1 && !items.length) title = singleLabels[projects[0]] + ' ' + amounts[projects[0]];
+  else if (items.length === 1 && !projects.length) title = labels[items[0].actor] + items[0].name + '测试 ' + items[0].quantity;
+  else title = (items.length ? (projects.length ? '资金与物品测试 ' : '背包测试 ') : '资金测试 ') + parts.join(' / ');
+  const candidate = makeManualCopy(image, source.slotDir, manual.slotDir, target.slot, title, amounts, items);
   const saved = publish(root, target, candidate, current => {
     if (source.hash !== candidate.sourceHash || !current.some(s => s.slotDir === source.slotDir && s.hash === source.hash)) {
       throw Error('来源存档已更新。请刷新后重新读取。');
@@ -432,7 +442,7 @@ function handle(command, args) {
     try { writePin(root, slotStamp({ slot: target.slot, slotDir: saved.path, hash: candidate.hash })); }
     catch (err) { result.pinWarning = '本次存档已写入，固定记录更新失败。下次保存时请重新核对。' + err.message; }
   }
-  if (projects.length === 1) Object.assign(result, { before: candidate.changes[0].before, after: amounts[projects[0]] });
+  if (projects.length === 1 && !items.length) Object.assign(result, { before: candidate.changes[0].before, after: amounts[projects[0]] });
   return result;
 }
 

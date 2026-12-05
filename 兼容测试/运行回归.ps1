@@ -4,7 +4,8 @@ param(
     [string]$Program = (Join-Path (Split-Path $PSScriptRoot) 'GTA6存档资金工具.exe'),
     [string]$Sample = (Join-Path $PSScriptRoot '槽位回归样本.zip'),
     [string]$Image = (Join-Path (Split-Path $PSScriptRoot) 'format-data\ASAV-v2.bin'),
-    [string]$PreviousProgram
+    [string]$PreviousProgram,
+    [string]$PocketSampleRoot
 )
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath (Split-Path $Program)).ProviderPath
@@ -167,14 +168,14 @@ try {
     $start = $ordinary.slots | Where-Object slot -eq 'SARC0000'
     $baseline = Fingerprint $slots
     $self = Compare-Saves $start $start
-    Require ($self.changes.Count -eq 0 -and $self.editable.Count -eq 2 -and
+    Require ($self.changes.Count -eq 0 -and @($self.editable | Where-Object name -eq '香烟').Count -eq 2 -and
         $self.missionB.state -eq 'completed' -and (Fingerprint $slots) -eq $baseline) '同档对比或只读检查失败。'
     $early = $ordinary.slots | Where-Object slot -eq 'SARC0007'
     $later = $ordinary.slots | Where-Object slot -eq 'SARC0008'
     $missionPair = Compare-Saves $early $later
     Require ($missionPair.missionA.state -eq 'unrecorded' -and $missionPair.missionB.state -eq 'completed') '任务完成记录与本任务计时未能交叉核对。'
     $cash = (Request inspect @{slotDir=$start.slotDir}).wallets
-    $cig = $self.editable | Where-Object actor -eq 'jason'
+    $cig = $self.editable | Where-Object { $_.actor -eq 'jason' -and $_.name -eq '香烟' }
     $request = @{actor='jason';guid=$cig.guid;parent=$cig.parent;before=$cig.quantity;quantity=39}
     $itemArgs = @{slotDir=$start.slotDir;expectedSourceHash=$start.hash;item=$request}
     $null = Request createItem $itemArgs -ExpectError
@@ -215,6 +216,114 @@ try {
     $undo = Restore-Row $backup
     Require ((Fingerprint $undo.path) -eq $targetBytes -and (Fingerprint $slots $fixed) -eq $otherBytes) '物品测试前备份未能逐文件还原。'
     Write-Output '通过：两档背包对比、任务记录、香烟增加和减少、三项资金、其他槽位、无效请求及原档逐文件还原。'
+
+    if ($PocketSampleRoot) {
+        $slots = Join-Path $work 'pocket-slots'
+        [void][IO.Directory]::CreateDirectory($slots)
+        foreach ($slotFolder in Get-ChildItem -LiteralPath $PocketSampleRoot -Directory -Filter 'SARC*') {
+            if ($slotFolder.Name -match '^SARC00(?:0[0-9]|1[0-5])~[0-9a-f]{16}$') {
+                Copy-Item -LiteralPath $slotFolder.FullName -Destination $slots -Recurse
+            }
+        }
+        $all = Request list
+        Require ($all.slots.Count -eq 16) '合并样本应包含 15 个手动槽和自动档。'
+        $source = $null
+        foreach ($s in $all.slots) {
+            if ($s.slot -eq 'SARC0015') { continue }
+            $self = Compare-Saves $s $s
+            if ($self.editable.Count -eq 4 -and $self.wallets.checking.available -and $self.wallets.checking.max -ge 8765) {
+                $source = $s; break
+            }
+        }
+        Require $source '需要一份两位角色各有香烟、Zombix 且活期可修改的手动档。'
+        $outside = Fingerprint $slots $source.slot
+        $initialBytes = Fingerprint $source.slotDir
+        function Find-Stack($report, $who, $name) {
+            $matches = @($report.editable | Where-Object { $_.actor -eq $who -and $_.name -eq $name })
+            Require ($matches.Count -eq 1) "物品叠不唯一：$who $name"
+            return $matches[0]
+        }
+        function Edit-Stack($row, $to) {
+            @{actor=$row.actor;item=$row.item;guid=$row.guid;parent=$row.parent;before=$row.quantity;quantity=$to}
+        }
+        $jc = Find-Stack $self 'jason' '香烟'
+        $lc = Find-Stack $self 'lucia' '香烟'
+        $jz = Find-Stack $self 'jason' 'Zombix'
+        $lz = Find-Stack $self 'lucia' 'Zombix'
+        Require ($jz.min -eq 1 -and $jz.max -eq 5 -and $lz.max -eq 5 -and $jc.guid -ne $lc.guid) '两位角色的物品范围或标识不符。'
+        $itemValue = if ($jc.quantity -gt 1) { $jc.quantity - 1 } else { 2 }
+        if ($PreviousProgram) { Copy-Item -LiteralPath $PreviousProgram -Destination $exe -Force }
+        $null = Request setTestSlot @{expectedPin='';slotDir=$source.slotDir;expectedSourceHash=$source.hash}
+        $plan = Request list
+        $oldWrite = Request createItem @{slotDir=$source.slotDir;expectedSourceHash=$source.hash;expectedDestination=$plan.next.key;expectedPin=$plan.pin;
+            item=@{actor='jason';guid=$jc.guid;parent=$jc.parent;before=$jc.quantity;quantity=$itemValue}}
+        if ($PreviousProgram) { Copy-Item -LiteralPath $Program -Destination $exe -Force }
+        $preview = Request previewBackup @{name=$oldWrite.backupName;scope='profile'}
+        $delta = $preview.itemChanges
+        Require ($delta.Count -eq 1 -and $delta[0].actor -eq 'jason' -and $delta[0].guid -eq $jc.guid -and
+            $delta[0].before -eq $itemValue -and $delta[0].after -eq $jc.quantity) '旧备份的物品预览方向或角色错误。'
+        $nativeBackupGroup = Split-Path (Split-Path $oldWrite.backupPath)
+        $legacyGroup = Join-Path (Join-Path $work '覆盖前备份') $oldWrite.backupName
+        Copy-Item -LiteralPath $nativeBackupGroup -Destination $legacyGroup -Recurse
+        $legacyPreview = Request previewBackup @{name=$oldWrite.backupName;scope='legacy'}
+        Require (($legacyPreview.itemChanges | ConvertTo-Json -Compress) -eq ($delta | ConvertTo-Json -Compress)) '旧目录格式备份与档案备份的物品预览不一致。'
+        $undo = Request restore @{scope='profile';name=$oldWrite.backupName;expectedDestination=$preview.targetKey}
+        Require ((Fingerprint $undo.path) -eq $initialBytes) '物品测试用的旧版备份还原失败。'
+
+        $plan = Request list
+        $source = $plan.slots | Where-Object slot -eq $source.slot
+        $null = Request setTestSlot @{expectedPin=$plan.pin;slotDir=$source.slotDir;expectedSourceHash=$source.hash}
+        $plan = Request list
+        $argsForWrite = @{slotDir=$source.slotDir;expectedSourceHash=$source.hash;expectedPin=$plan.pin;expectedDestination=$plan.next.key}
+        $argsForWrite.amounts = @{jason=2712;checking=8765}
+        foreach ($key in @($argsForWrite.amounts.Keys)) { if ($argsForWrite.amounts[$key] -eq $self.wallets[$key].cash) { $argsForWrite.amounts[$key]-- } }
+        $luciaTarget = if ($lc.quantity -gt 1) { $lc.quantity - 1 } else { 2 }
+        $argsForWrite.items = @((Edit-Stack $lc $luciaTarget))
+        $slotHash = Fingerprint $slots
+        $backupsBefore = (Request backups).rows.Count
+        foreach ($invalid in 0,6,1.5) {
+            $bad = $argsForWrite.Clone()
+            $bad.items = @($argsForWrite.items[0], (Edit-Stack $jz $invalid))
+            $null = Request create $bad -ExpectError
+        }
+        $bad = $argsForWrite.Clone(); $bad.items = @($argsForWrite.items[0],$argsForWrite.items[0])
+        $null = Request create $bad -ExpectError
+        $bad = $argsForWrite.Clone(); $bad.amounts = @{checking=$self.wallets.checking.max + 1}
+        $null = Request create $bad -ExpectError
+        Require ((Fingerprint $slots) -eq $slotHash -and (Request backups).rows.Count -eq $backupsBefore) '无效组合产生了部分修改或多余备份。'
+        $mixed = Request create $argsForWrite
+        Require ($mixed.slot -eq $source.slot -and $mixed.changes.Count -eq 3 -and
+            [uint64](Split-Path $mixed.path -Leaf).Substring(1) -eq (1 + [uint64](Split-Path $source.slotDir -Leaf).Substring(1)) -and
+            (Request backups).rows.Count -eq $backupsBefore + 1) '合并请求没有恰好写入一个版本并建立一份备份。'
+        $now = @{slotDir=$mixed.path;hash=$mixed.hash}
+        $read = Compare-Saves $now $now
+        Require ($read.wallets.jason.cash -eq $argsForWrite.amounts.jason -and $read.wallets.checking.cash -eq $argsForWrite.amounts.checking -and
+            $read.wallets.lucia.cash -eq $self.wallets.lucia.cash -and (Find-Stack $read 'lucia' '香烟').quantity -eq $luciaTarget -and
+            (Find-Stack $read 'jason' '香烟').quantity -eq $jc.quantity -and $read.missionB.state -eq $self.missionB.state) '合并写入的角色、金额或任务记录不符。'
+        $mixedPreview = Request previewBackup @{scope='profile';name=$mixed.backupName}
+        $rolledItem = @($mixedPreview.itemChanges | Where-Object guid -eq $lc.guid)
+        Require ($rolledItem.Count -eq 1 -and $rolledItem[0].before -eq $luciaTarget -and $rolledItem[0].after -eq $lc.quantity) '合并备份未正确预览物品。'
+        foreach ($targets in @(@{jason=2;lucia=4},@{jason=3;lucia=5},@{jason=1;lucia=2})) {
+            $plan = Request list
+            $edits = @(foreach ($who in 'jason','lucia') {
+                $stack = Find-Stack $read $who 'Zombix'
+                if ($stack.quantity -ne $targets[$who]) { Edit-Stack $stack $targets[$who] }
+            })
+            if ($edits.Count -gt 0) {
+                $zSave = Request create @{slotDir=$now.slotDir;expectedSourceHash=$now.hash;expectedPin=$plan.pin;expectedDestination=$plan.next.key;items=$edits}
+                $now = @{slotDir=$zSave.path;hash=$zSave.hash}; $read = Compare-Saves $now $now
+            }
+            foreach ($who in 'jason','lucia') {
+                $got = Find-Stack $read $who 'Zombix'
+                $orig = if ($who -eq 'jason') { $jz } else { $lz }
+                Require ($got.quantity -eq $targets[$who] -and $got.guid -eq $orig.guid -and $got.parent -eq $orig.parent) 'Zombix 数量或角色物品叠不符。'
+            }
+        }
+        $plan = Request list
+        $finalRestore = Request restore @{scope='profile';name=$mixed.backupName;expectedDestination=$plan.next.key}
+        Require ((Fingerprint $finalRestore.path) -eq $initialBytes -and (Fingerprint $slots $source.slot) -eq $outside) '合并还原或其他 15 个槽位的文件不符。'
+        Write-Output '通过：旧备份物品预览、联合保存一个版本及一份备份、两角色 Zombix 独立增减、无效组合整批拒绝、全槽和原档逐文件校验。'
+    }
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).ProviderPath
     if ((Split-Path -Parent $resolved) -ne $testHome -or (Split-Path -Leaf $resolved) -ne $id) { throw '临时测试目录不匹配。' }

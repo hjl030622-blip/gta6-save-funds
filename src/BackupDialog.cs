@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -16,6 +17,8 @@ internal sealed class BackupDialog : Form
     private readonly Button restore = new Button { Text = "还原到原槽", AutoSize = true, Enabled = false, DialogResult = DialogResult.OK };
     private readonly Label preview = new Label { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 8, 0, 8) };
     private readonly Label[,] values = new Label[4,2];
+    private readonly ListView items = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
+        MultiSelect = false, AccessibleName = "还原后的物品差异" };
     private int generation;
 
     private static string Value(Dictionary<string, object> row, string key)
@@ -39,12 +42,13 @@ internal sealed class BackupDialog : Form
         Text = "还原手动存档";
         Font = new Font("Microsoft YaHei UI", 10F);
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(820, 505);
-        MinimumSize = new Size(680, 425);
+        ClientSize = new Size(870, 615);
+        MinimumSize = new Size(720, 520);
         MinimizeBox = false;
-        var page = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 4 };
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var page = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
+        page.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        page.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         foreach (var col in new[] { "原槽位", "原标题", "原存档时间", "备份时间" }) list.Columns.Add(col);
@@ -73,13 +77,19 @@ internal sealed class BackupDialog : Form
         var close = new Button { Text = "关闭", AutoSize = true, DialogResult = DialogResult.Cancel };
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         buttons.Controls.Add(close); buttons.Controls.Add(restore);
+        foreach (string col in new[] { "角色", "物品", "当前数量", "还原后数量", "物品叠编号" }) items.Columns.Add(col);
+        int[] widths = { 80, 190, 95, 110, 220 };
+        for (int i = 0; i < widths.Length; i++) items.Columns[i].Width = widths[i];
+        var itemGroup = new GroupBox { Text = "背包物品变化", Dock = DockStyle.Fill };
+        itemGroup.Controls.Add(items);
         page.Controls.Add(list, 0, 0); page.Controls.Add(table, 0, 1);
-        page.Controls.Add(preview, 0, 2); page.Controls.Add(buttons, 0, 3);
+        page.Controls.Add(itemGroup, 0, 2); page.Controls.Add(preview, 0, 3); page.Controls.Add(buttons, 0, 4);
         Controls.Add(page);
         list.SelectedIndexChanged += delegate {
             generation++;
             restore.Enabled = false;
             Selection = null;
+            items.Items.Clear();
             foreach (var cell in values) cell.Text = "—";
             preview.Text = list.SelectedItems.Count == 0 ? "选择要还原的备份。" : "正在读取当前槽位和所选备份…";
             if (PendingPreview.IsCompleted) PendingPreview = ReadSelection();
@@ -125,6 +135,23 @@ internal sealed class BackupDialog : Form
                 ShowValues(0, result["current"] as Dictionary<string, object>, problem.Length > 0 ? "无法读取" : "空槽");
                 ShowValues(1, (Dictionary<string, object>)result["backup"], "未知");
                 preview.Text = "还原到 " + Value(row, "slot") + "，当前为「" + Value(result, "currentTitle") + "」。已有进度会先备份。";
+                string itemError = Value(result, "itemError");
+                if (itemError.Length > 0) preview.Text += "\r\n物品差异无法读取。" + itemError;
+                else {
+                    var changes = ((IEnumerable)result["itemChanges"]).Cast<Dictionary<string, object>>()
+                        .OrderBy(r => Value(r, "actor")).ThenBy(r => Value(r, "name").Length == 0);
+                    items.BeginUpdate();
+                    try {
+                        foreach (var change in changes) {
+                            string name = Value(change, "name");
+                            items.Items.Add(new ListViewItem(new[] { Value(change, "actor") == "jason" ? "杰森" : "露西亚",
+                                name.Length == 0 ? Value(change, "item") : name,
+                                change["before"] == null ? "无此叠" : Value(change, "before"),
+                                change["after"] == null ? "无此叠" : Value(change, "after"), Value(change, "guid") }));
+                        }
+                    } finally { items.EndUpdate(); }
+                    if (items.Items.Count == 0) preview.Text += "　背包数量相同。";
+                }
                 if (problem.Length > 0) preview.Text += "\r\n当前槽位：" + problem;
                 if (Value(row, "scope") == "legacy") preview.Text += "\r\n旧版备份未记录来源目录。本次还原位置为 " + source["root"];
                 Selection = new Dictionary<string, object>(row);
