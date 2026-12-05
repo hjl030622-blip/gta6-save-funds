@@ -71,7 +71,7 @@ internal static class Runner
 
     public static Dictionary<string, object> Call(string command, Dictionary<string, object> args)
     {
-        if (command != "create" && command != "restore" && command != "setTestSlot") return RunWorker(command, args);
+        if (command != "create" && command != "createItem" && command != "restore" && command != "setTestSlot") return RunWorker(command, args);
         // Both the slot and its pin are updated by the same writer, across app windows.
         using (var writer = new Mutex(false, @"Local\GTA6SaveFundsWriter")) {
             try { if (!writer.WaitOne(10000)) throw new InvalidOperationException("另一窗口正在处理存档，请稍后重试。"); }

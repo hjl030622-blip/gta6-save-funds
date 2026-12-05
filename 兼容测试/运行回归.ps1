@@ -160,6 +160,61 @@ try {
     $ordinary = Request list
     Require (!$ordinary.pin -and $ordinary.next.slot -ne $fixed) '解除固定后未恢复最旧手动档分配。'
     Write-Output '通过：连续三次固定槽写入、同名备份精确定位、游戏重存后重新核对及解除固定。'
+
+    function Compare-Saves($a, $b) {
+        Request compare @{firstDir=$a.slotDir;firstHash=$a.hash;slotDir=$b.slotDir;expectedSourceHash=$b.hash}
+    }
+    $start = $ordinary.slots | Where-Object slot -eq 'SARC0000'
+    $baseline = Fingerprint $slots
+    $self = Compare-Saves $start $start
+    Require ($self.changes.Count -eq 0 -and $self.editable.Count -eq 2 -and
+        $self.missionB.state -eq 'completed' -and (Fingerprint $slots) -eq $baseline) '同档对比或只读检查失败。'
+    $early = $ordinary.slots | Where-Object slot -eq 'SARC0007'
+    $later = $ordinary.slots | Where-Object slot -eq 'SARC0008'
+    $missionPair = Compare-Saves $early $later
+    Require ($missionPair.missionA.state -eq 'unrecorded' -and $missionPair.missionB.state -eq 'completed') '任务完成记录与本任务计时未能交叉核对。'
+    $cash = (Request inspect @{slotDir=$start.slotDir}).wallets
+    $cig = $self.editable | Where-Object actor -eq 'jason'
+    $request = @{actor='jason';guid=$cig.guid;parent=$cig.parent;before=$cig.quantity;quantity=39}
+    $itemArgs = @{slotDir=$start.slotDir;expectedSourceHash=$start.hash;item=$request}
+    $null = Request createItem $itemArgs -ExpectError
+    $targetSlot = $ordinary.slots | Where-Object slot -eq $fixed
+    $targetBytes = Fingerprint $targetSlot.slotDir
+    $otherBytes = Fingerprint $slots $fixed
+    $null = Request setTestSlot @{expectedPin='';slotDir=$targetSlot.slotDir;expectedSourceHash=$targetSlot.hash}
+    $plan = Request list
+    $itemArgs.expectedPin = $plan.pin; $itemArgs.expectedDestination = $plan.next.key
+    foreach ($invalid in 0,41,1.5) {
+        $request.quantity = $invalid
+        $null = Request createItem $itemArgs -ExpectError
+    }
+    $request.quantity = 39
+    $request.parent = '1'
+    $null = Request createItem $itemArgs -ExpectError
+    $request.parent = $cig.parent
+    Require ($baseline -eq (Fingerprint $slots)) '无效数量、容器或未固定槽的请求写入了存档。'
+    $originalBackup = $null
+    foreach ($value in 39,36) {
+        $plan = Request list
+        $request.quantity = $value
+        $itemArgs.expectedPin = $plan.pin; $itemArgs.expectedDestination = $plan.next.key
+        $written = Request createItem $itemArgs
+        if (!$originalBackup) { $originalBackup = $written.backupName }
+        $saved = @{slotDir=$written.path;hash=$written.hash}
+        $diff = Compare-Saves $start $saved
+        $changedStack = $diff.changes[0]
+        Require ($diff.changes.Count -eq 1 -and $changedStack.actor -eq 'jason' -and $changedStack.guid -eq $cig.guid -and
+            $changedStack.parent -eq $cig.parent -and $changedStack.before -eq $cig.quantity -and $changedStack.after -eq $value -and
+            $diff.missionA.state -eq $diff.missionB.state) '物品增减、物品叠、另一角色或任务记录不符。'
+        $savedCash = (Request inspect @{slotDir=$saved.slotDir}).wallets
+        foreach ($k in $cash.Keys) { Require ($cash[$k].cash -eq $savedCash[$k].cash) "物品写入影响了金额：$k" }
+        Require ($written.slot -eq $fixed -and (Fingerprint $slots $fixed) -eq $otherBytes) '物品写入影响了其他手动槽或自动档。'
+        $request.before = $value; $itemArgs.slotDir = $saved.slotDir; $itemArgs.expectedSourceHash = $saved.hash
+    }
+    $backup = (Request backups @{name=$originalBackup}).rows[0]
+    $undo = Restore-Row $backup
+    Require ((Fingerprint $undo.path) -eq $targetBytes -and (Fingerprint $slots $fixed) -eq $otherBytes) '物品测试前备份未能逐文件还原。'
+    Write-Output '通过：两档背包对比、任务记录、香烟增加和减少、三项资金、其他槽位、无效请求及原档逐文件还原。'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).ProviderPath
     if ((Split-Path -Parent $resolved) -ne $testHome -or (Split-Path -Leaf $resolved) -ne $id) { throw '临时测试目录不匹配。' }

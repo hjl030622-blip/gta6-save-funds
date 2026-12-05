@@ -7,6 +7,7 @@ const { parseDocument, patchNumbers } = require('./vendor-story/vendor/jsav-docu
 const { inspectWallets, planWallet, planEmptyWallet } = require('./wallet.cjs');
 const { inspectChecking, planChecking } = require('./checking.cjs');
 const { appendValues } = require('./append-rows.cjs');
+const { inspectInventory, differences, existingStack, missionState } = require('./inventory.cjs');
 
 const HEADER_BYTES = 0x170;
 const SLOT_NUMBER = 0x15c;
@@ -51,6 +52,19 @@ function readSave(imagePath, slotDir) {
   return saveReader(imagePath)(storage.load(slotDir));
 }
 
+function compareSaves(imagePath, first, second) {
+  const codec = story.codec(imagePath);
+  function snapshot(slot) {
+    const container = storage.load(slot.slotDir);
+    if (container.meta.sha256 !== slot.hash) throw Error('存档内容已变化，请刷新后重新对比。');
+    const { doc } = openVerified(container, codec).opened;
+    return { ...inspectInventory(doc), mission: missionState(doc) };
+  }
+  const a = snapshot(first), b = first.slotDir === second.slotDir ? a : snapshot(second);
+  return { changes: differences(a.stacks, b.stacks), missionA: a.mission, missionB: b.mission,
+    editable: b.editable.map(({ quantityPath, ...stack }) => stack) };
+}
+
 function nativeFiles(container) {
   const archive = storage.encode(container);
   const files = { manifest: archive.subarray(12, 12 + archive.readUInt32LE(8)) };
@@ -58,7 +72,7 @@ function nativeFiles(container) {
   return files;
 }
 
-function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName, title, amounts) {
+function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName, title, amounts, item) {
   assert(story.slotOK(newSlotName) && newSlotName !== 'SARC0015', '目标必须是手动槽位。');
   assert(typeof title === 'string' && title.length >= 1 && title.length <= 127 &&
     title.isWellFormed() && !/[\u0000-\u001f]/u.test(title), '存档标题无效。');
@@ -70,6 +84,11 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
 
   const before = describe(source.opened);
   let parsed = source.opened.doc;
+  if (item) {
+    const row = existingStack(parsed, item, item.before);
+    assert.notEqual(item.quantity, item.before, '请输入与当前数量不同的值。');
+    parsed = parseDocument(patchNumbers(parsed, [{ path: row.quantityPath, value: item.quantity }]));
+  }
   // Checking and pocket cash share a total in the character statistics.
   // Plan each edit against the preceding result, including newly appended inventory rows.
   for (const actor of ['checking', 'jason', 'lucia']) {
@@ -110,6 +129,7 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
   assert(renamed.opened.plain.equals(expected), '转换后全文与预期不一致。');
   assert.equal(result.data.readUInt32LE(SLOT_NUMBER), Number(newSlotName.slice(4)));
   const after = describe(renamed.opened);
+  if (item) existingStack(renamed.opened.doc, item, item.quantity);
   for (const actor of Object.keys(before.wallets)) {
     const expectedCash = amounts[actor] ?? before.wallets[actor].cash;
     assert.equal(after.wallets[actor].cash, expectedCash, '新存档回读金额与预期不一致。');
@@ -125,12 +145,14 @@ function makeManualCopy(imagePath, sourceSlotDir, manualTemplateDir, newSlotName
     assert.deepEqual(saved.container.names, result.names, '回读清单发生变化。');
     assert.deepEqual(saved.container.blobs, result.blobs, '回读文件发生变化。');
     assert(saved.opened.plain.equals(expected), '回读解码全文不一致。');
+    if (item) existingStack(saved.opened.doc, item, item.quantity);
     assert.deepEqual(describe(saved.opened), after, '回读存档摘要不一致。');
   }
   const changes = Object.entries(amounts).map(([account, value]) => ({
     account, before: before.wallets[account].cash, after: value,
   }));
+  if (item) changes.push({ actor: item.actor, item: '香烟', before: item.before, after: item.quantity });
   return { files: nativeFiles(result), verify, changes, hash: result.meta.sha256, sourceHash: source.container.meta.sha256 };
 }
 
-module.exports = { readSave, saveReader, makeManualCopy, nativeFiles };
+module.exports = { readSave, saveReader, makeManualCopy, nativeFiles, compareSaves };

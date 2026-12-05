@@ -15,13 +15,17 @@ const boxItem = joaat('currency_container_wallet_001');
 const boxSlot = joaat('slotid_currency_cash_container');
 const walletItem = joaat('currency_container_wallet');
 
-function findWallet(inventories, actor) {
+function actorInventory(inventories, actor) {
   const matches = inventories.filter(({inventoryPath: p}) =>
     p.length === 6 && p[0] === 'CodeSaveBlocks' && p[2] === codeWrapper &&
     p[3] === inventoryBlock && p[4] === inventoriesKey && p[5] === characters[actor]);
   if (matches.length !== 1) throw Error('无法唯一识别角色物品栏。');
 
-  const inventory = matches[0];
+  return matches[0];
+}
+
+function findWallet(inventories, actor) {
+  const inventory = actorInventory(inventories, actor);
   const { rows } = inventory;
   // readInventories resolves parent rows using the original 64-bit GUID tokens.
   const roots = rows.filter(row => row.itemHash === walletItem && row.registered);
@@ -40,12 +44,11 @@ function findWallet(inventories, actor) {
   return cash;
 }
 
-function ownerStats(doc, actor) {
+function readStats(doc, ownerHash, fields) {
   const blocks = doc.root.CodeSaveBlocks;
   const indexes = blocks.flatMap((entry, i) => entry[codeWrapper]?.[statsBlock] ? [i] : []);
   if (indexes.length !== 1) return {};
   const section = blocks[indexes[0]][codeWrapper][statsBlock];
-  const ownerHash = joaat('char' + actor);
   const owners = section['$0xe93457ea']?.$data;
   const names = section['$0x50983a95']?.$data;
   const qualifiers = section['$0x592f1d24']?.$data;
@@ -63,8 +66,8 @@ function ownerStats(doc, actor) {
   if ([ids, ownerIndices, qualifierIndices].some(a => !Array.isArray(a) || a.length !== values.values.length)) return {};
 
   const result = {};
-  for (const suffix of ['pocket', 'bank', 'stash', '']) {
-    const hash = joaat('moneyownednow' + suffix);
+  for (const [field, name] of Object.entries(fields)) {
+    const hash = joaat(name);
     const id = names.indexOf(hash);
     if (id < 0 || names.lastIndexOf(hash) !== id) continue;
     const rows = ids.flatMap((entryId, i) => entryId === id && ownerIndices[i] === owner &&
@@ -73,9 +76,14 @@ function ownerStats(doc, actor) {
     const path = [...values.path, rows[0]];
     const token = doc.numbers.get(JSON.stringify(path));
     if (!token || !/^(0|[1-9]\d*)$/.test(token.token) || !Number.isSafeInteger(token.value)) continue;
-    result[suffix || 'total'] = { value: token.value, path };
+    result[field] = { value: token.value, path };
   }
   return result;
+}
+
+function ownerStats(doc, actor) {
+  return readStats(doc, joaat('char' + actor), { pocket: 'moneyownednowpocket',
+    bank: 'moneyownednowbank', stash: 'moneyownednowstash', total: 'moneyownednow' });
 }
 
 function resolve(doc, inventories, actor) {
@@ -183,4 +191,4 @@ function planEmptyWallet(doc, actor, amount) {
   return plan;
 }
 
-module.exports = { inspectWallets, planWallet, planEmptyWallet, ownerStats };
+module.exports = { inspectWallets, planWallet, planEmptyWallet, ownerStats, actorInventory, readStats };

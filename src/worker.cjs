@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { load, encode, sha } = require('./vendor-story/lib/storage.cjs');
-const { readSave, saveReader, makeManualCopy, nativeFiles } = require('./story-io.cjs');
+const { readSave, saveReader, makeManualCopy, nativeFiles, compareSaves } = require('./story-io.cjs');
 
 const manualName = /^SARC00(?:0[0-9]|1[0-4])$/;
 const labels = { jason: '杰森随身现金', lucia: '露西亚随身现金', checking: '共享银行活期' };
@@ -384,13 +384,26 @@ function handle(command, args) {
   if (command === 'previewBackup') return previewBackup(root, image, slots, args);
   if (command === 'restore') return restore(root, image, slots, args);
   const source = selectSlot(args, root, slots);
+  if (command === 'compare') {
+    const first = selectSlot({ slotDir: args.firstDir }, root, slots);
+    if (first.hash !== args.firstHash || source.hash !== args.expectedSourceHash) {
+      throw Error('所选存档已变化，请刷新列表后再对比。');
+    }
+    return compareSaves(image, first, source);
+  }
   if (command === 'inspect') {
     if (args.expectedSourceHash && args.expectedSourceHash !== source.hash) throw Error('来源存档已更新。');
     return readSave(image, source.slotDir);
   }
-  if (command !== 'create') throw Error('无法识别操作。');
-  const amounts = requestedAmounts(args), projects = Object.keys(amounts);
+  if (command !== 'create' && command !== 'createItem') throw Error('无法识别操作。');
+  const isItem = command === 'createItem';
+  const amounts = isItem ? {} : requestedAmounts(args), projects = Object.keys(amounts);
   const pin = readPin(root), target = saveTarget(root, slots, pin);
+  const item = isItem ? args.item : null;
+  if (isItem && (!pin || !item || args.expectedSourceHash !== source.hash || args.amounts ||
+      !['jason','lucia'].includes(item.actor))) {
+    throw Error('物品测试需要固定手动槽和已对比的角色物品叠。请先核对来源与测试槽。');
+  }
   if (target.error) throw Error(target.error);
   if ((args.expectedPin ?? '') !== pin ||
       ((pin || args.expectedDestination) && args.expectedDestination !== destinationKey(target)) ||
@@ -404,12 +417,12 @@ function handle(command, args) {
   if (!manual) throw Error('请先在游戏内保存一次手动档，作为新槽位的格式模板。');
   const labels = { jason: '杰森', lucia: '露西亚', checking: '活期' };
   const singleLabels = { jason: '杰森现金测试', lucia: '露西亚现金测试', checking: '共享活期测试' };
-  const title = projects.length === 1 ? singleLabels[projects[0]] + ' ' + amounts[projects[0]] :
+  const title = isItem ? labels[item.actor] + '香烟测试 ' + item.quantity : projects.length === 1 ? singleLabels[projects[0]] + ' ' + amounts[projects[0]] :
     '资金测试 ' + Object.keys(labels).filter(k => Object.hasOwn(amounts, k)).map(k => labels[k] + amounts[k]).join(' / ');
-  const candidate = makeManualCopy(image, source.slotDir, manual.slotDir, target.slot, title, amounts);
+  const candidate = makeManualCopy(image, source.slotDir, manual.slotDir, target.slot, title, amounts, item);
   const saved = publish(root, target, candidate, current => {
     if (source.hash !== candidate.sourceHash || !current.some(s => s.slotDir === source.slotDir && s.hash === source.hash)) {
-      throw Error('来源存档已更新。请刷新后重新读取金额。');
+      throw Error('来源存档已更新。请刷新后重新读取。');
     }
     if (readPin(root) !== pin) throw Error('固定设置在保存期间已变化，请刷新后重试。');
     return saveTarget(root, current, pin);

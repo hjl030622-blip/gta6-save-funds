@@ -40,7 +40,7 @@ try {
             }
             if ((Get-Item -LiteralPath $NodeLicense).Length -lt 1000) { throw 'Node.js 许可文件不完整。' }
             Add-BundleFile $NodeLicense 'LICENSE-node.txt'
-            foreach ($name in 'wallet.cjs','checking.cjs','append-rows.cjs','story-io.cjs','worker.cjs','bootstrap.cjs','reader-files.json') {
+            foreach ($name in 'wallet.cjs','checking.cjs','inventory.cjs','append-rows.cjs','story-io.cjs','worker.cjs','bootstrap.cjs','reader-files.json') {
                 Add-BundleFile (Join-Path $src $name) $name
             }
         } finally { $archive.Dispose() }
@@ -53,7 +53,7 @@ try {
         '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll',
         '/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',
         '/reference:System.IO.Compression.dll',"/resource:$bundle,CashPayload","/out:$candidate",
-        $info,(Join-Path $src 'CashForm.cs'),(Join-Path $src 'BackupDialog.cs'),(Join-Path $src 'ReleaseUpdater.cs'),(Join-Path $src 'Runner.cs'))
+        $info,(Join-Path $src 'CashForm.cs'),(Join-Path $src 'InventoryDialog.cs'),(Join-Path $src 'BackupDialog.cs'),(Join-Path $src 'ReleaseUpdater.cs'),(Join-Path $src 'Runner.cs'))
     & $compiler @compilerArgs
     if ($LASTEXITCODE -ne 0) { throw "C# 编译失败，退出码 $LASTEXITCODE。" }
     [IO.File]::Move($candidate, $target, $true)

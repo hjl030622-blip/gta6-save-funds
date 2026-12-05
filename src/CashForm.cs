@@ -32,6 +32,7 @@ public sealed class CashForm : Form
     private readonly Button openBackup = ActionButton("打开覆盖前备份");
     private readonly Button backups = ActionButton("备份还原…");
     private readonly Button compatibility = ActionButton("检查存档兼容性");
+    private readonly Button inventory = ActionButton("背包与任务…");
     private readonly Button updates = ActionButton("检查更新");
     private readonly Button fixedAmounts = ActionButton("固定测试值");
     private readonly Button zeroAmounts = ActionButton("全零");
@@ -78,7 +79,7 @@ public sealed class CashForm : Form
         }
     }
 
-    private sealed class Slot
+    internal sealed class Slot
     {
         public string Path;
         public string Label;
@@ -115,7 +116,7 @@ public sealed class CashForm : Form
         page.Controls.Add(updates, 2, 0);
         Row(page, 1, "存档根目录", root, browseRoot);
         Row(page, 2, "存档格式参考", image, browseImage);
-        var tools = Buttons(locate, refresh, compatibility);
+        var tools = Buttons(locate, refresh, compatibility, inventory);
         Span(page, tools, 1, 3, 2);
         Row(page, 4, "来源存档", slots, pinSlot);
         var funds = new TableLayoutPanel {
@@ -187,6 +188,7 @@ public sealed class CashForm : Form
         backups.Click += async delegate { await RestoreBackup(); };
         viewBackup.Click += async delegate { await RestoreBackup(backupName); };
         compatibility.Click += async delegate { await CheckCompatibility(); };
+        inventory.Click += async delegate { await OpenInventory(); };
         updates.Click += async delegate { await CheckForUpdate(); };
         fixedAmounts.Click += delegate { FillAmounts(f => f.TestAmount); };
         zeroAmounts.Click += delegate { FillAmounts(f => 0); };
@@ -282,6 +284,7 @@ public sealed class CashForm : Form
         openBackup.Visible = sameRoot && !String.IsNullOrEmpty(backupPath);
         viewBackup.Enabled = openBackup.Enabled = !busy;
         backups.Enabled = compatibility.Enabled = !busy && Directory.Exists(root.Text);
+        inventory.Enabled = !busy && slots.SelectedItem != null;
         copy.Enabled = !busy && output.TextLength > 0;
         UseWaitCursor = busy;
     }
@@ -301,7 +304,7 @@ public sealed class CashForm : Form
         return new Dictionary<string, object> { { "root", root.Text }, { "image", image.Text } };
     }
 
-    private static string GetText(Dictionary<string, object> value, string key)
+    internal static string GetText(Dictionary<string, object> value, string key)
     {
         object field;
         return value.TryGetValue(key, out field) ? Convert.ToString(field, CultureInfo.InvariantCulture) : "";
@@ -614,6 +617,27 @@ public sealed class CashForm : Form
             status.Text = message;
         }
         catch (Exception ex) { status.Text = ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    private async Task OpenInventory()
+    {
+        if (busy || slots.SelectedItem == null) return;
+        RememberInput();
+        SetBusy(true);
+        try {
+            using (var dialog = new InventoryDialog(slots.Items.Cast<Slot>().ToArray(),
+                (Slot)slots.SelectedItem, Arguments(), pin, nextTarget)) {
+                UseWaitCursor = false;
+                dialog.ShowDialog(this);
+                if (dialog.Saved != null) ShowResult(dialog.Saved);
+                if (dialog.Saved != null || dialog.PinChanged) {
+                    await RefreshSlots(dialog.Saved == null ? null : output.Text, true);
+                    status.Text = dialog.Message;
+                    if (dialog.Saved != null && backupName.Length > 0) status.Text += "\r\n可点「查看本次备份」还原覆盖前的存档。";
+                }
+            }
+        } catch (Exception ex) { status.Text = ex.Message; }
         finally { SetBusy(false); }
     }
 
